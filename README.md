@@ -1,0 +1,73 @@
+# 保特征的三角网格简化器（C++17）
+
+用于**静态几何 LOD**：在普通曲面上用面积加权 QEM 选择折叠；把开放边界、锐边和用户指定的棱线视为不可随意穿越的折线图。平直棱线可以大幅删点，弯曲棱线受偏差预算约束，角点、分叉点和指定锚点保留原坐标。没有第三方库依赖。
+
+实测单线程 Release 在含一条锐脊的曲面上将 **4,718,592 面减至 1,179,648 面，7.15 秒，进程峰值工作集 798 MiB**。这是内存中简化的时间，不含 OBJ 读写，不是对任意网格的耗时承诺。另有 Stanford Bunny 的双向采样误差结果。
+
+- [算法、误差界和复杂度](docs/algorithm.md)
+- [按会议组织的文献与取舍](docs/references.md)
+- [实测数据、质量检查与复现方法](docs/validation.md)
+
+## 编译与运行
+
+需要 64 位 C++17 工具链（标准库支持浮点 `std::from_chars` / `to_chars`）和 CMake ≥ 3.16。
+
+**Windows / Visual Studio**，在项目根目录执行：
+
+```sh
+cmake -S . -B build -A x64
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+./build/Release/mesh_simplify.exe input.obj lod.obj --ratio 0.25
+```
+
+**Linux / macOS，单配置生成器**：
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+./build/mesh_simplify input.obj lod.obj --faces 500000 --sharp-angle 40 --feature-tol 0.001
+```
+
+`--ratio 0.25` 是**保留** 25%，不是删除 25%；换算为面数时向上取整。它与 `--faces N` 二选一。算法不为了凑数而越过目标继续删面。已满足目标时仍检查输入、压紧索引。若还高于目标，但没有本算法允许的折叠，**仍会写出有效结果**，报告 `constraint_limited`。例如，锐边立方体的 12 个三角面不能在保留 8 个角点和原拓扑的同时减到 6 面。
+
+| 参数 | 默认 | 含义 |
+|---|---:|---|
+| `--sharp-angle D` | 40° | 相邻面法线夹角 ≥ D 标为锐边；取 180 关闭自动锐边，不关闭边界保护 |
+| `--corner-angle D` | 35° | 特征链转角 ≥ D 锁点，直线转角为 0°；取 180 只关闭此转角判据 |
+| `--feature-tol T` | 0.001 | 特征链几何偏差预算 = T × 原模型包围盒最长边；不是全曲面误差阈值 |
+| `--normal-angle D` | 65° | 每次折叠时，存活面的法线相对**上一步**最多转 D 度，取值 (0,90]，始终禁止翻向 |
+
+**调参例子：** 长 2 m 的机械件，若要求已标记的折线偏差不超过 0.2 mm，用 `--feature-tol 0.0001`。若扫描噪声造成大量伪棱线，可提高 `--sharp-angle`；若重要浅槽没有达到二面角阈值，应通过库接口显式标记，而不是认为 QEM 会自动识别其语义。
+
+CLI 退出码：`0` 满足目标，`2` 约束限制但输出成功，`1` 参数、网格或 I/O 错误。控制台报告原始边界/锐边数、锁点数、折叠次数和累计特征偏差上界。
+
+## 接入自己的 C++ 工程
+
+链接 CMake target `feature_mesh`，包含 [`feature_mesh.hpp`](include/feature_mesh.hpp)。可直接传入顶点和三角形数组，无需经 OBJ 中转。
+
+```cpp
+#include "feature_mesh.hpp"
+
+fm::Stats make_lod(fm::Mesh& mesh, std::size_t wanted_faces,
+                   const std::vector<std::array<fm::Index, 2>>& cad_edges,
+                   const std::vector<fm::Index>& anchors,
+                   std::vector<fm::FeatureEdge>& lod_features) {
+    fm::Options opt;
+    opt.sharp_angle_deg = 40.0;
+    opt.feature_tolerance = 1e-3;
+    opt.crease_edges = cad_edges;    // 原网格中的实际边，0-based
+    opt.pinned_vertices = anchors;   // 必须是被面引用的原顶点
+    return fm::simplify(mesh, wanted_faces, opt, &lod_features);
+}
+```
+
+`mesh` 原地变为简化结果，顶点索引已重新编号。可选的 `lod_features` 含输出边两端的新索引、是否为边界、该段的累计偏差上界；不用时省略第四个参数即可。最简调用是 `auto s = fm::simplify(mesh, 500000);`，检查 `s.output_faces` 和 `s.target_reached`，不要假定目标总能精确达到。
+
+## 输入契约与保证边界
+
+- 接受一致绕序的可定向三角形二维流形；可以开放、有洞、有多个分量。不自动焊接重合顶点，不自动修复非流形。重复面、退化面、非流形边、蝴蝶结顶点、相邻面绕序冲突会报错。孤立顶点移除。错误信息的 face / vertex 索引从 0 开始。
+- OBJ 使用 `v x y z`、三角形 `f`；支持负索引及 `v/vt/vn`、`v//vn` 引用。只读几何索引，忽略材质、法线、UV 和分组；不支持多边形自动三角化、带额外颜色/齐次分量的 `v` 行。输出只有 `v`、`f`。
+- 保护的是**检测或指定的几何特征图**，不是所有细微纹理、所有二面角的数值或动画形变。能约束原特征折线到输出折线的偏差；**不能**将其当作全曲面 Hausdorff 误差或体积保证。
+- 检查局部拓扑、退化和翻面；不做远处三角形间的全局自交/碰撞检测。需要无自交、UV 接缝、蒙皮或图像空间外观保证的资产，需另加相应约束与验证。
+- 这是 CPU 单线程、全内存实现，非流式/非 GPU 算法。使用 32 位索引（`3 × 面数 < UINT32_MAX`），百万级实际瓶颈是内存和局部价数。
