@@ -1,5 +1,6 @@
 #include "feature_mesh.hpp"
 #include "geometry.hpp"
+#include "strict_internal.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -111,7 +112,7 @@ class Engine {
             const auto& t=mesh.faces[f]; Vec3 p=pos[t[0]];
             Vec3 n=cross(pos[t[1]]-p,pos[t[2]]-p);
             const double twice_area=std::sqrt(norm2(n));
-            if (!(twice_area>0)) invalid("zero or unrepresentably small area at face "+std::to_string(f));
+            if (!(twice_area>0)) throw MeshIssue(Issue::zero_area,"zero or unrepresentably small area at face "+std::to_string(f));
             n=n/twice_area; normals[f]=n;
             const double d=-dot(n,p), w=twice_area/6.0; // one third of face area
             for (Index j=0; j<3; ++j) {
@@ -131,10 +132,10 @@ class Engine {
             const bool rim=j==i+1;
             bool sharp=false;
             if (!rim) {
-                if (j-i!=2) invalid("non-manifold edge at vertices "+std::to_string(edges[i].a)+","+std::to_string(edges[i].b));
+                if (j-i!=2) throw MeshIssue(Issue::connectivity,"non-manifold edge at vertices "+std::to_string(edges[i].a)+","+std::to_string(edges[i].b));
                 k=edges[i+1].h;
-                if (from(h)==from(k)) invalid("inconsistent winding at face "+std::to_string(h/3));
-                if (from(prev(h))==from(prev(k))) invalid("duplicate triangle at face "+std::to_string(h/3));
+                if (from(h)==from(k)) throw MeshIssue(Issue::connectivity,"inconsistent winding at face "+std::to_string(h/3));
+                if (from(prev(h))==from(prev(k))) throw MeshIssue(Issue::connectivity,"duplicate triangle at face "+std::to_string(h/3));
                 twin[h]=k; twin[k]=h;
                 sharp=opt.sharp_angle_deg<180 && dot(normals[h/3],normals[k/3])<=sharp_cos;
             }
@@ -166,7 +167,7 @@ class Engine {
             }
             Index h=start;
             do { ++walked; h=twin[prev(h)]; } while (h!=nil && h!=start && walked<=degree);
-            if (walked!=degree) invalid("disconnected face fan at vertex "+std::to_string(v));
+            if (walked!=degree) throw MeshIssue(Issue::connectivity,"disconnected face fan at vertex "+std::to_string(v));
             Index adj[2]{}, ids[2]{}; unsigned count=0;
             neighbors(v,[&](Index e,Index w){
                 if (label[e]) { if (count<2) { adj[count]=w; ids[count]=label[e]; } ++count; }
@@ -329,9 +330,11 @@ class Engine {
             if (!accepted) break; // complete scan, fresh costs, no admissible operation
         }
     }
-    void compact(std::vector<FeatureEdge>* output_features) {
+    void compact(std::vector<FeatureEdge>* output_features, std::vector<Index>* survivors) {
         Index n=0;
+        if (survivors) survivors->clear();
         for (Index v=0; v<pos.size(); ++v) if (head[v]!=nil) {
+            if (survivors) survivors->push_back(v);
             mesh.vertices[n]=mesh.vertices[v]; head[v]=n++;
         }
         mesh.vertices.resize(n);
@@ -350,17 +353,20 @@ class Engine {
     }
 public:
     Engine(Mesh& m,const Options& o):mesh(m),opt(o),live(m.faces.size()) {}
-    Stats run(std::size_t target,std::vector<FeatureEdge>* output_features) {
+    Stats run(std::size_t target,std::vector<FeatureEdge>* output_features,std::vector<Index>* survivors=nullptr) {
         check_options(); stats.input_faces=live;
         normal_cos=cos_deg(opt.max_normal_change_deg);
         index_faces(); build_edges(); classify_vertices();
         if (live>target) decimate(target);
-        compact(output_features); stats.output_faces=live; stats.target_reached=live<=target;
+        compact(output_features,survivors); stats.output_faces=live; stats.target_reached=live<=target;
         return stats;
     }
 };
 } // namespace
 Stats simplify(Mesh& mesh,std::size_t target_faces,const Options& options,std::vector<FeatureEdge>* output_features) {
     return Engine(mesh,options).run(target_faces,output_features);
+}
+Stats detail::simplify_with_survivors(Mesh& mesh,std::size_t target,const Options& opt,std::vector<Index>& survivors) {
+    return Engine(mesh,opt).run(target,nullptr,&survivors);
 }
 } // namespace fm
