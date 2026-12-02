@@ -101,6 +101,10 @@ class Engine {
             mesh.face_paint.size() != mesh.faces.size()) {
             invalid("face_paint must have one entry per face");
         }
+        if (!mesh.face_sources.empty() &&
+            mesh.face_sources.size() != mesh.faces.size()) {
+            invalid("face_sources must have one entry per face");
+        }
         if (mesh.faces.size() >= nil / 3 || mesh.vertices.size() >= nil) {
             invalid("mesh exceeds 32-bit index capacity");
         }
@@ -638,12 +642,18 @@ class Engine {
                 if (!mesh.face_paint.empty()) {
                     mesh.face_paint[m] = mesh.face_paint[f];
                 }
+                if (!mesh.face_sources.empty()) {
+                    mesh.face_sources[m] = mesh.face_sources[f];
+                }
                 mesh.faces[m++] = {head[t[0]], head[t[1]], head[t[2]]};
             }
         }
         mesh.faces.resize(m);
         if (!mesh.face_paint.empty()) {
             mesh.face_paint.resize(m);
+        }
+        if (!mesh.face_sources.empty()) {
+            mesh.face_sources.resize(m);
         }
     }
 

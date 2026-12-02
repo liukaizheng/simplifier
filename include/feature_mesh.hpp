@@ -21,6 +21,9 @@ struct Mesh {
     // opaque ID for a face-local paint subdivision (see facet_paint.hpp).
     // Its three ordered corners must stay fixed in world space.
     std::vector<Index> face_paint{};
+    // Optional per-face provenance. Surviving/retriangulated faces inherit
+    // their source ID; it NEVER constrains a geometric operation.
+    std::vector<Index> face_sources{};
 };
 
 struct Options {

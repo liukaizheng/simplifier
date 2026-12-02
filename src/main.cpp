@@ -7,6 +7,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace {
 void usage() {
@@ -17,6 +18,10 @@ void usage() {
            "<= 1\n"
            "  --topology MODE     auto (default), repair-only (require "
            "manifold output), or strict\n"
+           "  --paint-mode MODE   .facet.json only: reproject (default, "
+           "geometry first)\n"
+           "                      or protect (keep paint seams and detailed "
+           "parents)\n"
            "  --sharp-angle D     dihedral threshold in degrees (default 40)\n"
            "  --corner-angle D    chain turn lock threshold in degrees "
            "(default 35)\n"
@@ -62,6 +67,8 @@ int main(int argc, char** argv) {
     try {
         fm::cli::Mode mode = fm::cli::Mode::automatic;
         bool has_mode = false;
+        std::string_view paint_mode = "reproject";
+        bool has_paint_mode = false;
         fm::Options opt;
         bool has_target = false;
         std::size_t target = 0;
@@ -96,6 +103,13 @@ int main(int argc, char** argv) {
                     throw std::invalid_argument(
                         "expected --topology auto, repair-only, or strict");
                 }
+            } else if (k == "--paint-mode") {
+                if (has_paint_mode || (v != "reproject" && v != "protect")) {
+                    throw std::invalid_argument(
+                        "supply --paint-mode reproject or protect only once");
+                }
+                has_paint_mode = true;
+                paint_mode = v;
             } else if (k == "--sharp-angle") {
                 opt.sharp_angle_deg = parse<double>(v);
             } else if (k == "--corner-angle") {
@@ -122,6 +136,10 @@ int main(int argc, char** argv) {
                 "use OBJ -> OBJ or .facet.json -> .facet.json; OBJ cannot "
                 "store painter paint");
         }
+        if (has_paint_mode && !facet) {
+            throw std::invalid_argument(
+                "--paint-mode is only valid for painter projects");
+        }
         fm::FacetProject project;
         if (facet) {
             project = fm::read_facet(argv[1]);
@@ -133,15 +151,54 @@ int main(int argc, char** argv) {
             target =
                 static_cast<std::size_t>(std::ceil(ratio * mesh.faces.size()));
         }
+        const bool transfer = facet && paint_mode == "reproject";
+        fm::Mesh lod;
+        if (transfer) {
+            lod = fm::make_transfer_mesh(project);
+        }
         auto t = std::chrono::steady_clock::now();
-        auto r = fm::cli::process(mesh, target, opt, mode);
+        auto r = fm::cli::process(transfer ? lod : mesh, target, opt, mode);
         double sec =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - t)
                 .count();
         if (facet) {
+            fm::PaintTransferStats paint;
+            double transfer_sec = 0;
+            if (transfer) {
+                const auto start = std::chrono::steady_clock::now();
+                project = fm::reproject_paint(project, std::move(lod), &paint);
+                transfer_sec = std::chrono::duration<double>(
+                                   std::chrono::steady_clock::now() - start)
+                                   .count();
+            }
             fm::write_facet(argv[2], project);
-            std::cout << "paint_format=facet-paint-v1 mixed_faces_preserved="
-                      << project.details.size() << '\n';
+            std::cout << "paint_format=facet-paint-v1 paint_mode="
+                      << paint_mode;
+            if (transfer) {
+                std::cout << " copied_faces=" << paint.copied_faces
+                          << " projected_faces=" << paint.projected_faces
+                          << " sampled_faces=" << paint.sampled_faces
+                          << " mixed_faces_out=" << project.details.size()
+                          << " paint_transfer_seconds=" << transfer_sec;
+                if (paint.sampled_faces) {
+                    std::cerr
+                        << "WARNING: paint used nearest-surface sampling on "
+                        << paint.sampled_faces
+                        << " parents without a complete projected partition; "
+                           "fine strokes there may change.\n";
+                }
+            } else {
+                std::cout << " mixed_faces_preserved="
+                          << project.details.size();
+            }
+            std::size_t cells = 0;
+            for (auto id : project.mesh.face_paint) {
+                cells +=
+                    id < fm::palette_size
+                        ? 1
+                        : project.details[id - fm::palette_size].labels.size();
+            }
+            std::cout << " paint_subtriangles_out=" << cells << '\n';
         } else {
             fm::write_obj(argv[2], mesh);
         }

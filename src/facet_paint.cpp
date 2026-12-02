@@ -1,4 +1,4 @@
-#include "facet_paint.hpp"
+#include "facet_internal.hpp"
 #include "geometry.hpp"
 #include "json_reader.hpp"
 #include <algorithm>
@@ -7,40 +7,34 @@
 #include <unordered_map>
 
 namespace fm {
-namespace {
-using detail::json::Reader;
+namespace paint {
 constexpr Index limit = std::numeric_limits<Index>::max();
-using Weights = std::array<double, 3>;
-constexpr std::array<Weights, 3> corners{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
 
 // Same barycentric partition checks/tolerances as painter's validateFace.
-void validate_face(const Subdivision& s, std::size_t f) {
-    auto bad = [&](const char* reason) {
-        throw std::invalid_argument("subdivisions[" + std::to_string(f) +
-                                    "]: " + reason);
-    };
+const char* subdivision_error(const Subdivision& s) {
     if (s.uvs.size() < 3 ||
         !std::equal(corners.begin(), corners.end(), s.uvs.begin())) {
-        bad("first three UVs must be the ordered parent corners");
+        return "first three UVs must be the ordered parent corners";
     }
     if (s.triangles.empty() || s.triangles.size() != s.labels.size() ||
         std::any_of(s.labels.begin(), s.labels.end(),
                     [](auto l) { return l >= palette_size; })) {
-        bad("expected a palette label (0..15) per subtriangle");
+        return "expected a palette label (0..15) per subtriangle";
     }
     if (s.uvs.size() == 3 && s.triangles.size() == 1 &&
         s.triangles[0] == Triangle{0, 1, 2}) {
-        return; // painter's blankFace(label), by far the most common case
+        return nullptr; // painter's blankFace(label), by far the most common
+                        // case
     }
     constexpr double eps = 1e-10;
     for (const auto& w : s.uvs) {
         for (double n : w) {
             if (!(n >= -eps && n <= 1 + eps)) {
-                bad("weight outside parent triangle");
+                return "weight outside parent triangle";
             }
         }
         if (std::abs(w[0] + w[1] + w[2] - 1) > eps) {
-            bad("weights must sum to one");
+            return "weights must sum to one";
         }
     }
     std::unordered_map<std::uint64_t, int>
@@ -50,7 +44,7 @@ void validate_face(const Subdivision& s, std::size_t f) {
     for (auto t : s.triangles) {
         for (Index v : t) {
             if (v >= s.uvs.size()) {
-                bad("subtriangle index out of range");
+                return "subtriangle index out of range";
             }
             used[v] = true;
         }
@@ -58,7 +52,7 @@ void validate_face(const Subdivision& s, std::size_t f) {
         double d =
             (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
         if (!(d > 0)) {
-            bad("subtriangle is degenerate or reversed");
+            return "subtriangle is degenerate or reversed";
         }
         area += d;
         for (int j = 0; j < 3; ++j) {
@@ -68,7 +62,7 @@ void validate_face(const Subdivision& s, std::size_t f) {
             auto [it, inserted] = edges.emplace(key, dir);
             if (!inserted) {
                 if (it->second != -dir) {
-                    bad("overlapping or unpaired subtriangle edges");
+                    return "overlapping or unpaired subtriangle edges";
                 }
                 it->second = 0;
             }
@@ -83,14 +77,15 @@ void validate_face(const Subdivision& s, std::size_t f) {
                 rim |= std::abs(a[j]) < eps && std::abs(b[j]) < eps;
             }
             if (!rim) {
-                bad("hole in paint subdivision");
+                return "hole in paint subdivision";
             }
         }
     }
     if (std::find(used.begin(), used.end(), false) != used.end() ||
         !(std::abs(area - 1) < 1e-8)) {
-        bad("subdivision does not cover the parent");
+        return "subdivision does not cover the parent";
     }
+    return nullptr;
 }
 void validate_project(const FacetProject& p) {
     using namespace detail;
@@ -126,6 +121,17 @@ void validate_project(const FacetProject& p) {
             throw std::invalid_argument("missing paint subdivision at face " +
                                         std::to_string(f));
         }
+    }
+}
+
+} // namespace paint
+namespace {
+using namespace paint;
+using detail::json::Reader;
+void validate_face(const Subdivision& s, std::size_t f) {
+    if (auto err = subdivision_error(s)) {
+        throw std::invalid_argument("subdivisions[" + std::to_string(f) +
+                                    "]: " + err);
     }
 }
 

@@ -18,4 +18,13 @@ struct FacetProject {
 };
 FacetProject read_facet(const std::string& path);
 void write_facet(const std::string& path, const FacetProject& project);
+
+// Geometry-first workflow: simplify this unpainted copy (preserving its
+// face_sources), then transfer paint from the still-intact source project.
+Mesh make_transfer_mesh(const FacetProject& source);
+struct PaintTransferStats {
+    std::size_t copied_faces = 0, projected_faces = 0, sampled_faces = 0;
+};
+FacetProject reproject_paint(const FacetProject& source, Mesh lod,
+                             PaintTransferStats* stats = nullptr);
 } // namespace fm

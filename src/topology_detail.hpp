@@ -1,5 +1,6 @@
 #pragma once
 #include "geometry.hpp"
+#include "mesh_edges.hpp"
 #include "topology.hpp"
 #include <limits>
 #include <numeric>
@@ -49,34 +50,6 @@ struct Frame {
         Vec3 a = point(m.vertices[t[0]]), b = point(m.vertices[t[1]]),
              c = point(m.vertices[t[2]]);
         return cross(b - a, c - a);
-    }
-};
-struct Side {
-    Index lo, hi, h;
-};
-struct Edges {
-    std::vector<Side> sides;
-    explicit Edges(const Mesh& m) : sides(3 * m.faces.size()) {
-        for (Index h = 0; h < sides.size(); ++h) {
-            Index a = from(m, h), b = to(m, h);
-            sides[h] = {std::min(a, b), std::max(a, b), h};
-        }
-        std::sort(sides.begin(), sides.end(), [](Side a, Side b) {
-            return a.lo != b.lo   ? a.lo < b.lo
-                   : a.hi != b.hi ? a.hi < b.hi
-                                  : a.h < b.h;
-        });
-    }
-    template <class Fn> void groups(Fn fn) const {
-        for (std::size_t i = 0; i < sides.size();) {
-            std::size_t j = i + 1;
-            while (j < sides.size() && sides[j].lo == sides[i].lo &&
-                   sides[j].hi == sides[i].hi) {
-                ++j;
-            }
-            fn(sides.data() + i, j - i);
-            i = j;
-        }
     }
 };
 struct Sets {

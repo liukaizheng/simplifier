@@ -106,6 +106,10 @@ bool subdivide_side(Mesh& m, Index f, const Frame& frame) {
         const auto color = m.face_paint[f];
         m.face_paint.insert(m.face_paint.end(), 2, color);
     }
+    if (!m.face_sources.empty()) {
+        const auto source = m.face_sources[f];
+        m.face_sources.insert(m.face_sources.end(), 2, source);
+    }
     return true;
 }
 

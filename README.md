@@ -34,6 +34,7 @@ cmake --build build --parallel
 
 | 参数 | 默认 | 含义 |
 |---|---:|---|
+| `--paint-mode MODE` | `reproject` | 仅 `.facet.json`：先按几何简化，再转移涂色；`protect` 使用原来的锁边模式 |
 | `--topology MODE` | `auto` | `auto`：能修则修，歧义区域冻结；`repair-only`：无法得到流形则报错；`strict`：不做预处理 |
 | `--sharp-angle D` | 40° | 相邻面法线夹角 ≥ D 标为锐边；取 180 关闭自动锐边，不关闭边界保护 |
 | `--corner-angle D` | 35° | 特征链转角 ≥ D 锁点，直线转角为 0°；取 180 只关闭此转角判据 |
@@ -55,12 +56,23 @@ CLI 退出码：`0` 满足目标，`2` 约束限制但输出成功，`1` 参数�
 ```
 
 - `--ratio` / `--faces` 数的是**父网格三角形**，不把画笔细分算入面数。不要经 OBJ 中转：OBJ 不含这份涂色，CLI 会拒绝混用两种格式。
-- **单色区域**内照常简化。不同色号（包括底色 `0`）相邻时，共边按特征线处理；即使 `--sharp-angle 180` 也不会关闭色界保护。若希望单色块轮廓更贴近原边线，可调小 `--feature-tol`。
-- **同一父面内有多个色号**时，固定该面的三个角，原样写回它的重心坐标、子三角形和色号。因此细线、小色岛、擦除形成的孔不会被“整面取多数色”抹掉。不会把每个画笔子面都变成一个新的几何面；完全同色的细分会合并成标准单色记录。
-- 彩色模型仍支持 `auto` / `repair-only` / `strict`。修复只在不破坏涂色时改变三角划分；例如重合的正反两面如果都含笔画细节，`auto` 会冻结而不是猜测颜色归属。输出的 `mixed_faces_preserved` 是保留的多色父面数。
-- 这是**涂色优先**的取舍：若大部分面都含笔画边界，可能报告 `constraint_limited`（退出码 `2`），但仍写出可编辑的工程。单色面的形状和光照仍可能随几何 LOD 改变，不承诺任意视角逐像素相同。
+- **默认 `reproject`（几何优先）**：色号、颜色分界和多色父面都不约束折叠；锐边、开放边界等几何约束仍生效。保留原工程，简化后按每个存活面的来源找到同侧原面，把原色区沿新面法线投影、裁剪到新父面内，写成可编辑的重心子三角形，而不是给整面取一种颜色。未改变的父面直接复制涂色；新划分会在父面内部以零色界偏差预算去除冗余的同色网格，整面同色时只写一条单色记录。
+- **如何判断结果**：`copied_faces` 是直接复制的父面数，`projected_faces` 是按色区投影或局部全同色转移的父面数。曲面偏移后边界也可能移位；如果投影有孔、重叠或数值上无法拼成有效分区，就改在该父面上用每边 16 等分的三角格按最近原表面取色。`sampled_faces` 是这样的父面数，非零会发出警告，窄笔画和小色岛可能丢失。不会跨到不连通的薄层取色，但被简掉的结构无法无损恢复。
+- **保留旧行为**：加 `--paint-mode protect` 可把不同色号（含底色 `0`）的共边当作特征线，并锁住多色父面的三个角、原样保留其子面。需要优先保留原笔画而不强求面数时选它；涂色密集时可能 `constraint_limited`。
+- 两种模式均支持 `auto` / `repair-only` / `strict`。默认模式允许按纯几何规则修复和冻结；来源编号会随修复和拼接传递，未动的重合面不会因位置相同而交换涂色。**几何面数不是涂色复杂度**：保留精细边界仍需相应的画笔子面，文件大小和 painter 的绘制开销不一定按面数比例下降。`paint_subtriangles_out` 可查看实际画笔子面数；`paint_transfer_seconds` 与纯几何的 `simplify_seconds` 分开计时。
 
-库调用也无需中转：包含 `facet_paint.hpp`，依次调用 `auto p = fm::read_facet(path);`、`fm::simplify(p.mesh, target);`、`fm::write_facet(output, p);`。请保留整个 `FacetProject`：`mesh.face_paint` 只存紧凑的色号或细分 ID，详细涂色在 `p.details` 中。
+库调用：包含 `facet_paint.hpp`。几何优先时保留原工程，来源编号只在内存中使用，不需要额外的输入或旁路文件：
+
+```cpp
+auto original = fm::read_facet(path);
+auto lod = fm::make_transfer_mesh(original);
+fm::simplify(lod, target);
+fm::PaintTransferStats paint;
+auto painted = fm::reproject_paint(original, std::move(lod), &paint);
+fm::write_facet(output, painted);
+```
+
+旧的 `fm::simplify(original.mesh, target)` 仍使用保护模式；`mesh.face_paint` 只存紧凑的色号或细分 ID，详细涂色在 `original.details` 中。
 
 ## 代码格式化
 
