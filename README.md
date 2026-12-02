@@ -46,6 +46,19 @@ cmake --build build --parallel
 
 CLI 退出码：`0` 满足目标，`2` 约束限制但输出成功，`1` 参数、网格或 I/O 错误。**退出码不是流形证明**：看 `topology_path=direct|repaired|frozen` 和 `output_topology=manifold|defects_retained`。若下游要求流形，使用 `--topology repair-only`；无法验证修复时不写结果。流形可以有开放边界，也不等价于无自交。
 
+## 代码格式化
+
+C++ 代码使用 [`.clang-format`](.clang-format)，每级缩进 4 个空格，不使用 Tab。`if`、`else` 分支及循环体即使只有一条语句也要加大括号，保留 `else if` 写法。自动补括号需要 `clang-format` 15 或更新版本，正常编译不需要安装。
+
+将 `clang-format` 加入 `PATH` 后，在项目根目录执行：
+
+```sh
+cmake -S . -B build
+cmake --build build --target format
+```
+
+`format` 会原地格式化 `include/`、`src/`、`bench/` 和 `tests/` 下的 `.cpp` 和 `.hpp` 文件。如果工具不在 `PATH`，可在配置时传入 `-DCLANG_FORMAT_EXECUTABLE="工具的完整路径"`。只格式化单个文件可运行 `clang-format -i src/main.cpp`。
+
 ## 接入自己的 C++ 工程
 
 链接 CMake target `feature_mesh`，包含 [`feature_mesh.hpp`](include/feature_mesh.hpp)。可直接传入顶点和三角形数组，无需经 OBJ 中转。

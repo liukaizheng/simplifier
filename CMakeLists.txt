@@ -1,6 +1,16 @@
 cmake_minimum_required(VERSION 3.16)
 project(feature_mesh VERSION 1.0 LANGUAGES CXX)
 
+# Keep the optional formatting target local to standalone builds.
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  set(CLANG_FORMAT_EXECUTABLE "" CACHE FILEPATH "Path to clang-format (defaults to searching PATH)")
+  add_custom_target(format
+    COMMAND "${CMAKE_COMMAND}" "-DCLANG_FORMAT_EXECUTABLE=${CLANG_FORMAT_EXECUTABLE}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Format.cmake"
+    COMMENT "Formatting C++ sources with clang-format"
+    VERBATIM)
+endif()
+
 add_library(feature_mesh src/simplify.cpp src/obj.cpp)
 target_include_directories(feature_mesh PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(feature_mesh PUBLIC cxx_std_17)
