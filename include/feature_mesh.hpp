@@ -12,9 +12,15 @@ struct Vec3 {
     double x, y, z;
 };
 using Triangle = std::array<Index, 3>;
+inline constexpr Index palette_size =
+    16; // Facet Studio V1; 0 is the base color
 struct Mesh {
     std::vector<Vec3> vertices;
     std::vector<Triangle> faces; // zero-based, consistently wound triangles
+    // Optional, aligned with faces. 0..15: uniform palette index; >=16: an
+    // opaque ID for a face-local paint subdivision (see facet_paint.hpp).
+    // Its three ordered corners must stay fixed in world space.
+    std::vector<Index> face_paint{};
 };
 
 struct Options {
@@ -33,7 +39,7 @@ struct Options {
 
 struct FeatureEdge {
     Index a, b;       // indices in the compacted output
-    bool is_boundary; // otherwise an automatic or user-specified crease
+    bool is_boundary; // otherwise a crease or paint seam
     double
         deviation_bound; // relative to the longest original bounding-box side
 };
@@ -50,8 +56,9 @@ struct Stats {
 // In-memory, single-threaded. Rejects invalid/non-manifold input
 // (std::invalid_argument). Never crosses below target_faces. Constraints can
 // prevent reaching it. Compacts indices; isolated vertices are discarded. No
-// UVs, normals, materials or skinning data are transferred. If requested,
-// replaces output_features with the retained boundary and crease edges.
+// texture UVs, normals, OBJ materials or skinning data are transferred. Paint
+// IDs follow surviving faces; seams are features and detailed faces stay fixed.
+// If requested, replaces output_features with retained feature edges.
 Stats simplify(Mesh& mesh, std::size_t target_faces,
                const Options& options = {},
                std::vector<FeatureEdge>* output_features = nullptr);

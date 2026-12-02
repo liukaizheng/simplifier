@@ -109,6 +109,10 @@ Mesh read_obj(const std::string& path) {
     return mesh;
 }
 void write_obj(const std::string& path, const Mesh& mesh) {
+    if (!mesh.face_paint.empty()) {
+        throw std::invalid_argument(
+            "OBJ cannot store face paint; use write_facet");
+    }
     std::ofstream file(path, std::ios::binary);
     if (!file) {
         throw std::runtime_error("cannot open output OBJ: " + path);

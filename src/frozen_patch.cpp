@@ -181,6 +181,9 @@ Patch partition(const Mesh& m) {
                 t[j] = i;
             }
             p.work.faces.push_back(t);
+            if (!m.face_paint.empty()) {
+                p.work.face_paint.push_back(m.face_paint[f]);
+            }
         }
     }
     return p;
@@ -215,6 +218,7 @@ Mesh stitch(const Mesh& src, Patch& p, std::vector<Index>& survivors) {
     verify(std::find(saw_pin.begin(), saw_pin.end(), 0) == saw_pin.end(),
            "lost a seam pin");
     lod.faces = std::move(p.work.faces);
+    lod.face_paint = std::move(p.work.face_paint);
     lod.faces.reserve(lod.faces.size() + p.frozen.size());
     for (auto& t : lod.faces) {
         for (auto& i : t) {
@@ -227,6 +231,9 @@ Mesh stitch(const Mesh& src, Patch& p, std::vector<Index>& survivors) {
             v = original(v);
         }
         lod.faces.push_back(t);
+        if (!src.face_paint.empty()) {
+            lod.face_paint.push_back(src.face_paint[f]);
+        }
     }
     Frame frame(lod);
     for (auto t : lod.faces) {

@@ -97,6 +97,10 @@ class Engine {
         if (mesh.faces.empty() || mesh.vertices.empty()) {
             invalid("expected a nonempty triangle mesh");
         }
+        if (!mesh.face_paint.empty() &&
+            mesh.face_paint.size() != mesh.faces.size()) {
+            invalid("face_paint must have one entry per face");
+        }
         if (mesh.faces.size() >= nil / 3 || mesh.vertices.size() >= nil) {
             invalid("mesh exceeds 32-bit index capacity");
         }
@@ -217,8 +221,12 @@ class Engine {
                 }
                 twin[h] = k;
                 twin[k] = h;
-                sharp = opt.sharp_angle_deg < 180 &&
-                        dot(normals[h / 3], normals[k / 3]) <= sharp_cos;
+                const bool seam =
+                    !mesh.face_paint.empty() &&
+                    mesh.face_paint[h / 3] != mesh.face_paint[k / 3];
+                sharp =
+                    seam || (opt.sharp_angle_deg < 180 &&
+                             dot(normals[h / 3], normals[k / 3]) <= sharp_cos);
             }
             const auto key = edge_key(edges[i].a, edges[i].b);
             if (req < requested.size() && requested[req] < key) {
@@ -256,6 +264,16 @@ class Engine {
                 invalid("invalid or unreferenced pinned vertex");
             }
             role[v] = locked;
+        }
+        // A mixed subdivision is expressed in the ordered parent triangle's
+        // barycentric frame. Pinning all three corners preserves every stroke,
+        // including holes and tiny islands, without sampling or reprojection.
+        for (std::size_t f = 0; f < mesh.face_paint.size(); ++f) {
+            if (mesh.face_paint[f] >= palette_size) {
+                for (Index v : mesh.faces[f]) {
+                    role[v] = locked;
+                }
+            }
         }
         const double corner_cos = cos_deg(opt.corner_angle_deg);
         for (Index v = 0; v < n; ++v) {
@@ -614,12 +632,19 @@ class Engine {
             }
         }
         std::size_t m = 0;
-        for (auto t : mesh.faces) {
+        for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
+            const auto t = mesh.faces[f];
             if (t[0] != nil) {
+                if (!mesh.face_paint.empty()) {
+                    mesh.face_paint[m] = mesh.face_paint[f];
+                }
                 mesh.faces[m++] = {head[t[0]], head[t[1]], head[t[2]]};
             }
         }
         mesh.faces.resize(m);
+        if (!mesh.face_paint.empty()) {
+            mesh.face_paint.resize(m);
+        }
     }
 
 public:

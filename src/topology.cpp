@@ -101,6 +101,11 @@ bool subdivide_side(Mesh& m, Index f, const Frame& frame) {
     m.faces[f] = {t[0], t[1], k};
     m.faces.push_back({t[1], t[2], k});
     m.faces.push_back({t[2], t[0], k});
+    if (!m.face_paint.empty()) {
+        // manifold_copy only selects a uniform side for retriangulation.
+        const auto color = m.face_paint[f];
+        m.face_paint.insert(m.face_paint.end(), 2, color);
+    }
     return true;
 }
 
@@ -177,7 +182,7 @@ std::string manifold_copy(const Mesh& src, Mesh& dst, Report& report) {
     {
         Edges check(dst);
         std::size_t new_rims = 0;
-        bool valid = true;
+        bool valid = true, mixed_duplicate = false;
         check.groups([&](const Side* sides, std::size_t n) {
             if (n == 1) {
                 ++new_rims;
@@ -192,9 +197,22 @@ std::string manifold_copy(const Mesh& src, Mesh& dst, Report& report) {
                 valid = false;
             }
             if (tip(dst, h) == tip(dst, k)) {
-                divide[std::max(h / 3, k / 3)] = 1;
+                Index f = std::max(h / 3, k / 3);
+                if (!src.face_paint.empty() &&
+                    src.face_paint[f] >= palette_size) {
+                    f = std::min(h / 3, k / 3);
+                    if (src.face_paint[f] >= palette_size) {
+                        mixed_duplicate = true;
+                        return;
+                    }
+                }
+                divide[f] = 1;
             }
         });
+        if (mixed_duplicate) {
+            return "neither side of duplicate can be subdivided without "
+                   "changing paint";
+        }
         if (!valid || rims != new_rims) {
             return "paired fans do not give distinct manifold edges";
         }
@@ -237,7 +255,9 @@ Report process(Mesh& mesh, std::size_t target, const Options& opt, Mode mode) {
             if (e.kind != detail::Issue::zero_area) {
                 break;
             }
-            if (r.collinear_flips) {
+            // Painter forbids degenerate parents. Never change a painted
+            // triangle's frame to recover a zero-area face.
+            if (r.collinear_flips || !mesh.face_paint.empty()) {
                 throw;
             }
             r.collinear_flips = prep::flip_collinear(mesh);

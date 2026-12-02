@@ -1,3 +1,4 @@
+#include "facet_paint.hpp"
 #include "topology.hpp"
 #include <charconv>
 #include <chrono>
@@ -10,7 +11,7 @@
 namespace {
 void usage() {
     std::cerr
-        << "Usage: mesh_simplify INPUT.obj OUTPUT.obj (--faces N | --ratio R) "
+        << "Usage: mesh_simplify INPUT OUTPUT (--faces N | --ratio R) "
            "[options]\n"
            "  --ratio R           retained fraction of ORIGINAL faces, 0 < R "
            "<= 1\n"
@@ -25,7 +26,10 @@ void usage() {
            "(default 65)\n"
            "Auto can preserve unresolved defects in frozen patches; inspect "
            "output_topology.\n"
-           "Geometry-only triangle OBJ. Exit: 0 target met, 2 constrained "
+           "Formats: geometry-only triangle OBJ, or painter V1 .facet.json "
+           "with preserved paint. Use the same format for input and output.\n"
+           "Targets count parent triangles, not paint subtriangles.\n"
+           "Exit: 0 target met, 2 constrained "
            "result, 1 error.\n";
 }
 template <class T> T parse(std::string_view s) {
@@ -35,6 +39,15 @@ template <class T> T parse(std::string_view s) {
         throw std::invalid_argument("bad number: " + std::string(s));
     }
     return x;
+}
+bool facet_path(const std::filesystem::path& path) {
+    auto ext = path.extension().string();
+    for (char& c : ext) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    return ext == ".json";
 }
 } // namespace
 int main(int argc, char** argv) {
@@ -103,7 +116,19 @@ int main(int argc, char** argv) {
             std::filesystem::equivalent(argv[1], argv[2])) {
             throw std::invalid_argument("output must differ from input");
         }
-        auto mesh = fm::read_obj(argv[1]);
+        const bool facet = facet_path(argv[1]);
+        if (facet != facet_path(argv[2])) {
+            throw std::invalid_argument(
+                "use OBJ -> OBJ or .facet.json -> .facet.json; OBJ cannot "
+                "store painter paint");
+        }
+        fm::FacetProject project;
+        if (facet) {
+            project = fm::read_facet(argv[1]);
+        } else {
+            project.mesh = fm::read_obj(argv[1]);
+        }
+        auto& mesh = project.mesh;
         if (ratio) {
             target =
                 static_cast<std::size_t>(std::ceil(ratio * mesh.faces.size()));
@@ -113,7 +138,13 @@ int main(int argc, char** argv) {
         double sec =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - t)
                 .count();
-        fm::write_obj(argv[2], mesh);
+        if (facet) {
+            fm::write_facet(argv[2], project);
+            std::cout << "paint_format=facet-paint-v1 mixed_faces_preserved="
+                      << project.details.size() << '\n';
+        } else {
+            fm::write_obj(argv[2], mesh);
+        }
         using fm::cli::Path;
         const bool frozen = r.path == Path::frozen,
                    reached = r.output_faces <= target;
