@@ -1,0 +1,4 @@
+[tasks.compile-commands]
+description = "Generate build/compile_commands.json"
+shell = "nu --no-config-file -c"
+run = "source cmake/CompileCommands.nu"

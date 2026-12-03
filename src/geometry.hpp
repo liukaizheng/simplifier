@@ -66,12 +66,17 @@ struct Quadric {
     double cost(Vec3 p) const {
         return std::max(0.0, dot(p, mul(p) + b * 2.0) + c);
     }
-    Vec3 segment_min(Vec3 u, Vec3 v) const {
+    struct SegmentMinimum {
+        Vec3 point;
+        bool solved; // false when using the midpoint fallback
+    };
+    SegmentMinimum segment_min(Vec3 u, Vec3 v) const {
         const Vec3 d = v - u;
         const double den = dot(d, mul(d));
+        const bool solved = den > 0;
         const double t =
-            den > 0 ? std::clamp(-dot(d, mul(u) + b) / den, 0.0, 1.0) : 0.5;
-        return t == 0 ? u : t == 1 ? v : u + d * t;
+            solved ? std::clamp(-dot(d, mul(u) + b) / den, 0.0, 1.0) : 0.5;
+        return {t == 0 ? u : t == 1 ? v : u + d * t, solved};
     }
     // Cholesky with relative pivot test; don't invert a near-singular matrix.
     bool minimizer(Vec3& x) const {

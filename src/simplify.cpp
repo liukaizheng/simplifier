@@ -50,6 +50,7 @@ struct Moves {
         items[count++] = {p, cost, keep, drop, leg, bound};
     }
 };
+enum class ProposalMode { score_only, all_moves };
 enum Role : unsigned char { smooth, chain, locked };
 
 class Engine {
@@ -359,7 +360,7 @@ class Engine {
             out.add(pos[keep], q.cost(pos[keep]), keep, drop, leg, bound);
         }
     }
-    void proposals(Index h, Moves& out) const {
+    void proposals(Index h, Moves& out, ProposalMode mode) const {
         Index u = from(h), v = to(h);
         if (u > v) {
             std::swap(u, v); // repeatable tie-break and smooth survivor
@@ -387,9 +388,15 @@ class Engine {
             Vec3 a = pos[u], b = pos[v], mid = (a + b) * 0.5, x;
             if (q.minimizer(x) && norm2(x - mid) <= norm2(a - b)) {
                 out.add(x, q.cost(x), u, v);
+                if (mode == ProposalMode::score_only) {
+                    return; // the free minimum suffices to rank this edge
+                }
             }
-            Vec3 s = q.segment_min(a, b);
+            const auto [s, solved] = q.segment_min(a, b);
             out.add(s, q.cost(s), u, v);
+            if (mode == ProposalMode::score_only && solved) {
+                return; // the segment minimum includes both endpoints
+            }
             if (!same(s, a)) {
                 out.add(a, q.cost(a), u, v);
             }
@@ -512,9 +519,8 @@ class Engine {
             return false;
         }
         Moves moves;
-        proposals(
-            h,
-            moves); // feature neighbors may have changed earlier in this pass
+        // Feature neighbors may have changed earlier in this pass.
+        proposals(h, moves, ProposalMode::all_moves);
         Index f0 = h / 3, f1 = twin[h] == nil ? nil : twin[h] / 3;
         while (moves.count) {
             // At most 4 candidates. Try the next admissible placement if the
@@ -565,7 +571,7 @@ class Engine {
                             continue;
                         }
                         Moves m;
-                        proposals(h, m);
+                        proposals(h, m, ProposalMode::score_only);
                         if (!m.count) {
                             continue;
                         }

@@ -74,6 +74,18 @@ fm::write_facet(output, painted);
 
 旧的 `fm::simplify(original.mesh, target)` 仍使用保护模式；`mesh.face_paint` 只存紧凑的色号或细分 ID，详细涂色在 `original.details` 中。
 
+## 生成编译数据库
+
+安装 mise 和 Nushell（`nu`）后，在项目根目录执行：
+
+```sh
+mise run compile-commands
+```
+
+首次运行若提示配置未受信任，先执行 `mise trust`。任务使用独立的 Ninja 目录 `build/compile-db/` 生成 `build/compile_commands.json`，无需编译项目，也不会改变现有 Visual Studio 构建配置。
+
+Windows 需要 Visual Studio 或 Build Tools 的 MSVC x64 工具和 Windows 10/11 SDK。脚本会在 Nushell 中定位工具链，不调用 `cmd.exe`；CMake 和 Ninja 可来自 `PATH` 或 Visual Studio 的 CMake 工具组件。Linux / macOS 需要在 `PATH` 中有 CMake 和 Ninja。
+
 ## 代码格式化
 
 C++ 代码使用 [`.clang-format`](.clang-format)，每级缩进 4 个空格，不使用 Tab。`if`、`else` 分支及循环体即使只有一条语句也要加大括号，保留 `else if` 写法。自动补括号需要 `clang-format` 15 或更新版本，正常编译不需要安装。
