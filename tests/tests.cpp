@@ -32,20 +32,20 @@ bool contains(const Mesh& m, Vec3 p) {
     return std::any_of(m.vertices.begin(), m.vertices.end(),
                        [&](Vec3 q) { return eq(p, q); });
 }
-using Pair = std::pair<Index, Index>;
-using Graph = std::vector<std::vector<Index>>;
+using Pair = std::pair<std::size_t, std::size_t>;
+using Graph = std::vector<std::vector<std::size_t>>;
 int components(const Graph& g) {
     std::vector<bool> seen(g.size());
     int count = 0;
-    for (Index v = 0; v < g.size(); ++v) {
+    for (std::size_t v = 0; v < g.size(); ++v) {
         if (!seen[v] && !g[v].empty()) {
             ++count;
-            std::vector<Index> stack{v};
+            std::vector<std::size_t> stack{v};
             seen[v] = true;
             while (!stack.empty()) {
-                Index a = stack.back();
+                std::size_t a = stack.back();
                 stack.pop_back();
-                for (Index b : g[a]) {
+                for (std::size_t b : g[a]) {
                     if (!seen[b]) {
                         seen[b] = true;
                         stack.push_back(b);
@@ -57,7 +57,7 @@ int components(const Graph& g) {
     return count;
 }
 struct Edge {
-    std::vector<Index> faces;
+    std::vector<std::size_t> faces;
     int balance = 0;
 };
 // Independent face-soup audit: no reliance on the simplifier's halfedges or
@@ -67,7 +67,7 @@ std::map<Pair, Edge> audit(const Mesh& m, int euler, int shells, int loops) {
     std::set<Triangle> unique;
     Graph adj(m.vertices.size()), rim(m.vertices.size());
     std::vector<std::vector<Pair>> links(m.vertices.size());
-    for (Index f = 0; f < m.faces.size(); ++f) {
+    for (std::size_t f = 0; f < m.faces.size(); ++f) {
         auto t = m.faces[f], sorted = t;
         std::sort(sorted.begin(), sorted.end());
         check(sorted[0] != sorted[1] && sorted[1] != sorted[2] &&
@@ -78,7 +78,7 @@ std::map<Pair, Edge> audit(const Mesh& m, int euler, int shells, int loops) {
         check(std::isfinite(dot(n, n)) && dot(n, n) > 0,
               "degenerate output face");
         for (int j = 0; j < 3; ++j) {
-            Index a = t[j], b = t[(j + 1) % 3];
+            std::size_t a = t[j], b = t[(j + 1) % 3];
             auto& e = edges[std::minmax(a, b)];
             e.faces.push_back(f);
             e.balance += a < b ? 1 : -1;
@@ -98,12 +98,12 @@ std::map<Pair, Edge> audit(const Mesh& m, int euler, int shells, int loops) {
                   "bad edge incidence or winding");
         }
     }
-    for (Index v = 0; v < adj.size(); ++v) {
+    for (std::size_t v = 0; v < adj.size(); ++v) {
         check(!adj[v].empty() && (rim[v].empty() || rim[v].size() == 2),
               "isolated or bad boundary vertex");
-        std::map<Index, Index> local;
-        for (Index w : adj[v]) {
-            local[w] = static_cast<Index>(local.size());
+        std::map<std::size_t, std::size_t> local;
+        for (std::size_t w : adj[v]) {
+            local[w] = local.size();
         }
         Graph fan(local.size());
         for (auto [a, b] : links[v]) {
@@ -119,18 +119,19 @@ std::map<Pair, Edge> audit(const Mesh& m, int euler, int shells, int loops) {
           "components or boundary loops changed");
     return edges;
 }
-Mesh grid(Index n, bool fold) {
+Mesh grid(std::size_t n, bool fold) {
     Mesh m;
-    for (Index j = 0; j <= n; ++j) {
-        for (Index i = 0; i <= n; ++i) {
+    for (std::size_t j = 0; j <= n; ++j) {
+        for (std::size_t i = 0; i <= n; ++i) {
             double x = 2.0 * i / n - 1;
             m.vertices.push_back(
                 {x, double(j) / n, fold ? .75 * std::abs(x) : 0.0});
         }
     }
-    for (Index j = 0; j < n; ++j) {
-        for (Index i = 0; i < n; ++i) {
-            Index a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
+    for (std::size_t j = 0; j < n; ++j) {
+        for (std::size_t i = 0; i < n; ++i) {
+            std::size_t a = j * (n + 1) + i, b = a + 1, c = a + n + 1,
+                        d = c + 1;
             m.faces.push_back({a, b, d});
             m.faces.push_back({a, d, c});
         }
@@ -204,9 +205,9 @@ Mesh cube() {
              {3, 4, 7}}};
 }
 void subdivide(Mesh& m, bool sphere) {
-    std::map<Pair, Index> mids;
+    std::map<Pair, std::size_t> mids;
     std::vector<Triangle> fs;
-    auto midpoint = [&](Index i, Index j) {
+    auto midpoint = [&](std::size_t i, std::size_t j) {
         Pair k = std::minmax(i, j);
         auto it = mids.find(k);
         if (it != mids.end()) {
@@ -218,7 +219,7 @@ void subdivide(Mesh& m, bool sphere) {
             double r = std::sqrt(dot(p, p));
             p = {p.x / r, p.y / r, p.z / r};
         }
-        Index v = static_cast<Index>(m.vertices.size());
+        std::size_t v = m.vertices.size();
         m.vertices.push_back(p);
         mids[k] = v;
         return v;
@@ -252,8 +253,8 @@ void solid_cases() {
     Mesh ball = {
         {{0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {0, 1, 0}, {-1, 0, 0}, {0, -1, 0}},
         {}};
-    for (Index i = 0; i < 4; ++i) {
-        Index a = 2 + i, b = 2 + (i + 1) % 4;
+    for (std::size_t i = 0; i < 4; ++i) {
+        std::size_t a = 2 + i, b = 2 + (i + 1) % 4;
         ball.faces.push_back({0, a, b});
         ball.faces.push_back({1, b, a});
     }
@@ -282,7 +283,7 @@ void rejected_cheapest_edges() {
     // The tiny tetrahedron offers six cheap but topologically forbidden
     // edges. Rejecting them must not stop the search of the sheet.
     auto m = grid(2, false), tet = tetrahedron();
-    const auto offset = static_cast<Index>(m.vertices.size());
+    const auto offset = m.vertices.size();
     for (auto& p : tet.vertices) {
         p = {2 + .001 * p.x, .001 * p.y, .001 * p.z};
         m.vertices.push_back(p);
@@ -306,8 +307,8 @@ void retry_after_neighbor_collapse() {
     Options o;
     o.sharp_angle_deg = 180;
     o.max_normal_change_deg = 15;
-    for (Index j = 0; j < 4; ++j) {
-        for (Index i = 0; i < 4; ++i) {
+    for (std::size_t j = 0; j < 4; ++j) {
+        for (std::size_t i = 0; i < 4; ++i) {
             const auto v = 4 * j + i;
             const bool rim = i == 0 || i == 3 || j == 0 || j == 3;
             if (rim) {
@@ -333,16 +334,16 @@ void last_face_on_boundary() {
           "one remaining face must be removed at the boundary");
     audit(m, 1, 1, 1);
 }
-Mesh annulus(Index n) {
+Mesh annulus(std::size_t n) {
     Mesh m;
     for (double r : {0.5, 1.0}) {
-        for (Index i = 0; i < n; ++i) {
+        for (std::size_t i = 0; i < n; ++i) {
             double t = 6.283185307179586 * i / n;
             m.vertices.push_back({r * std::cos(t), r * std::sin(t), 0});
         }
     }
-    for (Index i = 0; i < n; ++i) {
-        Index j = (i + 1) % n;
+    for (std::size_t i = 0; i < n; ++i) {
+        std::size_t j = (i + 1) % n;
         m.faces.push_back({i, i + n, j + n});
         m.faces.push_back({i, j + n, j});
     }
@@ -401,7 +402,7 @@ void user_features() {
     Mesh m = grid(8, false);
     Options o;
     o.sharp_angle_deg = 180;
-    for (Index j = 1; j < 7; ++j) {
+    for (std::size_t j = 1; j < 7; ++j) {
         o.crease_edges.push_back({9 * j + 4, 9 * (j + 1) + 4});
     }
     std::vector<FeatureEdge> retained;
@@ -502,7 +503,7 @@ void islands_and_scale() {
     }
     for (auto t : island.faces) {
         for (auto& v : t) {
-            v += static_cast<Index>(island.vertices.size());
+            v += island.vertices.size();
         }
         m.faces.push_back(t);
     }

@@ -145,8 +145,8 @@ void fans_and_duplicate() {
     check(r.path == Path::repaired && r.nonmanifold_edges == 1 &&
               r.fan_copies == 2 && r.frozen_faces == 0,
           "shared edge not separated into sheets");
-    for (Index f = 0; f < 8; ++f) {
-        for (Index j = 0; j < 3; ++j) {
+    for (std::size_t f = 0; f < 8; ++f) {
+        for (std::size_t j = 0; j < 3; ++j) {
             check(eq(raw.vertices[raw.faces[f][j]],
                      two.vertices[two.faces[f][j]]),
                   "fan split changed a corner");
@@ -186,8 +186,8 @@ void fans_and_duplicate() {
           "false rejection due to global frame cancellation");
     strict_accepts(tiny);
 }
-std::map<std::pair<Index, Index>, int> incidence(const Mesh& m) {
-    std::map<std::pair<Index, Index>, int> e;
+std::map<std::pair<std::size_t, std::size_t>, int> incidence(const Mesh& m) {
+    std::map<std::pair<std::size_t, std::size_t>, int> e;
     for (auto t : m.faces) {
         for (int i = 0; i < 3; ++i) {
             ++e[std::minmax(t[i], t[(i + 1) % 3])];
@@ -196,27 +196,27 @@ std::map<std::pair<Index, Index>, int> incidence(const Mesh& m) {
     return e;
 }
 void ambiguous_open_sheets() {
-    constexpr Index n = 12;
+    constexpr std::size_t n = 12;
     Mesh m;
-    for (Index i = 0; i <= n; ++i) {
+    for (std::size_t i = 0; i <= n; ++i) {
         m.vertices.push_back({double(i), 0, 0});
     }
     // Two coincident (but differently indexed) sheets, and a third
     // perpendicular one. All three share the same open base row. Never infer
     // connectivity from coordinates.
-    for (Index side = 0; side < 3; ++side) {
-        std::vector<Index> row(n + 1);
-        for (Index i = 0; i <= n; ++i) {
+    for (std::size_t side = 0; side < 3; ++side) {
+        std::vector<std::size_t> row(n + 1);
+        for (std::size_t i = 0; i <= n; ++i) {
             row[i] = i;
         }
-        for (Index j = 1; j <= n; ++j) {
-            std::vector<Index> upper;
-            for (Index i = 0; i <= n; ++i) {
-                upper.push_back(static_cast<Index>(m.vertices.size()));
+        for (std::size_t j = 1; j <= n; ++j) {
+            std::vector<std::size_t> upper;
+            for (std::size_t i = 0; i <= n; ++i) {
+                upper.push_back(m.vertices.size());
                 m.vertices.push_back({double(i), side == 2 ? 0. : double(j),
                                       side == 2 ? double(j) : 0.});
             }
-            for (Index i = 0; i < n; ++i) {
+            for (std::size_t i = 0; i < n; ++i) {
                 m.faces.push_back({row[i], row[i + 1], upper[i + 1]});
                 m.faces.push_back({row[i], upper[i + 1], upper[i]});
             }

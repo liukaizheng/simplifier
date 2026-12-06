@@ -2,17 +2,15 @@
 
 #include <array>
 #include <cstddef>
-#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace fm {
-using Index = std::uint32_t;
 struct Vec3 {
     double x, y, z;
 };
-using Triangle = std::array<Index, 3>;
-inline constexpr Index palette_size =
+using Triangle = std::array<std::size_t, 3>;
+inline constexpr std::size_t palette_size =
     16; // Facet Studio V1; 0 is the base color
 struct Mesh {
     std::vector<Vec3> vertices;
@@ -20,10 +18,10 @@ struct Mesh {
     // Optional, aligned with faces. 0..15: uniform palette index; >=16: an
     // opaque ID for a face-local paint subdivision (see facet_paint.hpp).
     // Its three ordered corners must stay fixed in world space.
-    std::vector<Index> face_paint{};
+    std::vector<std::size_t> face_paint{};
     // Optional per-face provenance. Surviving/retriangulated faces inherit
     // their source ID; it NEVER constrains a geometric operation.
-    std::vector<Index> face_sources{};
+    std::vector<std::size_t> face_sources{};
 };
 
 struct Options {
@@ -35,13 +33,13 @@ struct Options {
         0.001; // fraction of longest input bounding-box side
     double max_normal_change_deg =
         65.0; // per surviving triangle, per collapse, (0,90]
-    std::vector<std::array<Index, 2>>
+    std::vector<std::array<std::size_t, 2>>
         crease_edges; // additional hard feature edges, input indices
-    std::vector<Index> pinned_vertices; // never removed or repositioned
+    std::vector<std::size_t> pinned_vertices; // never removed or repositioned
 };
 
 struct FeatureEdge {
-    Index a, b;       // indices in the compacted output
+    std::size_t a, b; // indices in the compacted output
     bool is_boundary; // otherwise a crease or paint seam
     double
         deviation_bound; // relative to the longest original bounding-box side

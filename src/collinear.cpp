@@ -25,38 +25,38 @@ bool collinear(Vec3 a, Vec3 b, Vec3 c) {
 }
 struct Stars {
     Mesh& m;
-    std::vector<Index> head, link;
+    std::vector<std::size_t> head, link;
     explicit Stars(Mesh& mesh)
         : m(mesh), head(m.vertices.size(), nil), link(3 * m.faces.size()) {
-        for (Index f = 0; f < m.faces.size(); ++f) {
+        for (std::size_t f = 0; f < m.faces.size(); ++f) {
             insert(f);
         }
     }
-    void insert(Index f) {
-        for (Index h = 3 * f; h < 3 * f + 3; ++h) {
+    void insert(std::size_t f) {
+        for (std::size_t h = 3 * f; h < 3 * f + 3; ++h) {
             auto& first = head[from(m, h)];
             link[h] = first;
             first = h;
         }
     }
-    void erase(Index f) {
-        for (Index h = 3 * f; h < 3 * f + 3; ++h) {
-            Index* p = &head[from(m, h)];
+    void erase(std::size_t f) {
+        for (std::size_t h = 3 * f; h < 3 * f + 3; ++h) {
+            std::size_t* p = &head[from(m, h)];
             while (*p != h) {
                 p = &link[*p];
             }
             *p = link[h];
         }
     }
-    bool adjacent(Index a, Index b) const {
-        for (Index h = head[a]; h != nil; h = link[h]) {
+    bool adjacent(std::size_t a, std::size_t b) const {
+        for (std::size_t h = head[a]; h != nil; h = link[h]) {
             if (to(m, h) == b || tip(m, h) == b) {
                 return true;
             }
         }
         return false;
     }
-    bool flip(Index f, const Frame& frame) {
+    bool flip(std::size_t f, const Frame& frame) {
         auto t = m.faces[f];
         const auto& p = m.vertices;
         if (!collinear(p[t[0]], p[t[1]], p[t[2]])) {
@@ -73,7 +73,7 @@ struct Stars {
                 axis = j;
             }
         }
-        std::sort(t.begin(), t.end(), [&](Index a, Index b) {
+        std::sort(t.begin(), t.end(), [&](std::size_t a, std::size_t b) {
             return coord(p[a], axis) < coord(p[b], axis);
         });
         auto [a, b, c] = t;
@@ -84,9 +84,9 @@ struct Stars {
         // Find the unique opposite halfedge on AC. Same-side winding, missing
         // or extra faces, and an existing BD diagonal all preclude this
         // operation.
-        Index side = nil, ours = nil;
-        for (Index h = head[a]; h != nil; h = link[h]) {
-            Index k = to(m, h) == c ? h : tip(m, h) == c ? prev(h) : nil;
+        std::size_t side = nil, ours = nil;
+        for (std::size_t h = head[a]; h != nil; h = link[h]) {
+            std::size_t k = to(m, h) == c ? h : tip(m, h) == c ? prev(h) : nil;
             if (k == nil) {
                 continue;
             }
@@ -103,7 +103,7 @@ struct Stars {
         }
         a = from(m, side);
         c = to(m, side);
-        Index d = tip(m, side), g = side / 3;
+        std::size_t d = tip(m, side), g = side / 3;
         if (b == d || adjacent(b, d)) {
             return false;
         }
@@ -126,8 +126,8 @@ struct Stars {
 } // namespace
 std::size_t flip_collinear(Mesh& mesh) {
     Frame frame(mesh);
-    std::vector<Index> bad;
-    for (Index f = 0; f < mesh.faces.size(); ++f) {
+    std::vector<std::size_t> bad;
+    for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
         if (!(norm2(frame.normal(mesh, mesh.faces[f])) > 0)) {
             bad.push_back(f);
         }
@@ -137,9 +137,10 @@ std::size_t flip_collinear(Mesh& mesh) {
     // Adjacent collinear faces may become flippable after a neighbor is fixed.
     for (int pass = 0; !bad.empty() && pass < 32; ++pass) {
         auto old = bad.size();
-        bad.erase(std::remove_if(bad.begin(), bad.end(),
-                                 [&](Index f) { return stars.flip(f, frame); }),
-                  bad.end());
+        bad.erase(
+            std::remove_if(bad.begin(), bad.end(),
+                           [&](std::size_t f) { return stars.flip(f, frame); }),
+            bad.end());
         if (bad.size() == old) {
             break;
         }

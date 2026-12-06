@@ -3,7 +3,8 @@
 // than materializing a JSON object tree for millions of identical blank faces.
 #include <charconv>
 #include <cmath>
-#include <cstdint>
+#include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -99,6 +100,30 @@ class Reader {
             ++i;
         } while (digit(peek()));
     }
+    std::string_view number_token() {
+        space();
+        const auto start = i;
+        if (peek() == '-') {
+            ++i;
+        }
+        if (peek() == '0') {
+            ++i;
+        } else {
+            digits();
+        }
+        if (peek() == '.') {
+            ++i;
+            digits();
+        }
+        if (peek() == 'e' || peek() == 'E') {
+            ++i;
+            if (peek() == '+' || peek() == '-') {
+                ++i;
+            }
+            digits();
+        }
+        return s.substr(start, i - start);
+    }
 
 public:
     explicit Reader(std::string_view text) : s(text) {}
@@ -167,31 +192,74 @@ public:
         }
     }
     double number() {
-        space();
-        const auto start = i;
-        if (peek() == '-') {
-            ++i;
-        }
-        if (peek() == '0') {
-            ++i;
-        } else {
-            digits();
-        }
-        if (peek() == '.') {
-            ++i;
-            digits();
-        }
-        if (peek() == 'e' || peek() == 'E') {
-            ++i;
-            if (peek() == '+' || peek() == '-') {
-                ++i;
-            }
-            digits();
-        }
+        auto text = number_token();
+        const auto end = text.data() + text.size();
         double n;
-        auto r = std::from_chars(s.data() + start, s.data() + i, n);
-        if (r.ec != std::errc{} || r.ptr != s.data() + i || !std::isfinite(n)) {
+        auto r = std::from_chars(text.data(), end, n);
+        if (r.ec != std::errc{} || r.ptr != end || !std::isfinite(n)) {
             fail("expected representable finite number");
+        }
+        return n;
+    }
+    std::size_t unsigned_integer() {
+        auto text = number_token();
+        const auto end = text.data() + text.size();
+        constexpr auto error = "expected a representable nonnegative integer";
+        constexpr auto max = std::numeric_limits<std::size_t>::max();
+        std::size_t n = 0;
+        auto r = std::from_chars(text.data(), end, n);
+        if (r.ptr == end) {
+            if (r.ec != std::errc{}) {
+                fail(error);
+            }
+            return n;
+        }
+
+        // Preserve integral decimal/exponent spellings without rounding
+        // through double (which loses integer precision on 64-bit platforms).
+        const auto e = text.find_first_of("eE");
+        const bool negative = text.front() == '-';
+        auto digits = text.substr(0, e);
+        digits.remove_prefix(negative);
+        const auto last = digits.find_last_not_of("0.");
+        if (last == digits.npos) {
+            return 0; // includes -0
+        }
+        if (negative) {
+            fail(error);
+        }
+        const auto dot = digits.find('.');
+        auto whole = dot == digits.npos ? digits.size() : dot;
+        if (e != text.npos) {
+            auto exp = text.substr(e + 1);
+            const bool down = exp.front() == '-';
+            exp.remove_prefix(down || exp.front() == '+');
+            std::size_t shift;
+            if (std::from_chars(exp.data(), end, shift).ec != std::errc{} ||
+                shift > (down ? whole : max - whole)) {
+                fail(error);
+            }
+            whole = down ? whole - shift : whole + shift;
+        }
+        const auto used = last + 1 - (dot < last); // digit count without '.'
+        if (whole < used ||
+            whole - used > std::numeric_limits<std::size_t>::digits10) {
+            fail(error);
+        }
+        n = 0;
+        const auto append = [&](std::size_t digit) {
+            if (n > (max - digit) / 10) {
+                fail(error);
+            }
+            n = 10 * n + digit;
+        };
+        for (char c : digits.substr(0, last + 1)) {
+            if (c != '.') {
+                append(c - '0');
+            }
+        }
+        for (auto zeros = whole - used; zeros != 0; --zeros) {
+            append(0);
         }
         return n;
     }

@@ -1,10 +1,15 @@
 #include "facet_paint.hpp"
+#include "json_reader.hpp"
+#include "mesh_edges.hpp"
 #include "topology.hpp"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
+#include <type_traits>
+#include <unordered_map>
 
 namespace {
 using namespace fm;
@@ -14,20 +19,60 @@ void check(bool ok, const char* why) {
         throw std::runtime_error(why);
     }
 }
+void full_width_indices() {
+    using namespace fm::detail;
+    static_assert(std::is_same_v<Triangle::value_type, std::size_t>);
+    const auto parse = [](std::string_view text) {
+        json::Reader r(text);
+        const auto n = r.unsigned_integer();
+        r.finish();
+        return n;
+    };
+    const auto max = std::numeric_limits<std::size_t>::max();
+    const auto digits = std::to_string(max);
+    check(parse(digits) == max && parse(digits + "0e-1") == max,
+          "JSON index lost precision near the native limit");
+    check(parse("-0.0") == 0 && parse("0.02e+2") == 2 && parse("12.00") == 12,
+          "integral JSON number spellings no longer accepted");
+    const auto reject = [&](std::string_view text) {
+        try {
+            parse(text);
+        } catch (const std::runtime_error&) {
+            return;
+        }
+        throw std::runtime_error("invalid JSON index accepted");
+    };
+    reject(digits + "0");
+    reject(digits + ".1");
+    reject("-1");
+    reject("2e-1");
+
+    if constexpr (std::numeric_limits<std::size_t>::digits > 32) {
+        // These distinct edges used to have the same packed key.
+        const auto wide = static_cast<std::size_t>(0x100000002ULL);
+        std::unordered_map<EdgeKey, int, EdgeKeyHash> edges;
+        edges[edge_key(1, 2)] = 1;
+        edges[edge_key(1, wide)] = 2;
+        check(edges.size() == 2 && edges.at(edge_key(2, 1)) == 1 &&
+                  edges.at(edge_key(wide, 1)) == 2,
+              "undirected edge key lost endpoint bits");
+    }
+}
 bool same(Vec3 p, Vec3 q) { return p.x == q.x && p.y == q.y && p.z == q.z; }
-constexpr Index n = 12, detail_face = 2 * (4 * n + 8);
+constexpr std::size_t n = 12, detail_face = 2 * (4 * n + 8);
 FacetProject swatch() {
     FacetProject p;
     p.name = u8"\u7ec6\u7ebf \"LOD\" \\ \n\U0001f58c";
     auto& m = p.mesh;
-    for (Index y = 0; y <= n; ++y) {
-        for (Index x = 0; x <= n; ++x) {
+    for (std::size_t y = 0; y <= n; ++y) {
+        for (std::size_t x = 0; x <= n; ++x) {
             m.vertices.push_back({double(x), double(y), 0});
         }
     }
-    for (Index y = 0; y < n; ++y) {
-        for (Index x = 0; x < n; ++x) {
-            Index a = y * (n + 1) + x, b = a + 1, d = a + n + 1, c = d + 1;
+    for (std::size_t y = 0; y < n; ++y) {
+        for (std::size_t x = 0; x < n; ++x) {
+            std::size_t a = y * (n + 1) + x, b = a + 1, d = a + n + 1,
+                        c = d + 1;
             m.faces.push_back({a, b, c});
             m.faces.push_back({a, c, d});
             m.face_paint.insert(m.face_paint.end(), 2, x < n / 2 ? 0 : 15);
@@ -53,7 +98,7 @@ void check_swatch(const FacetProject& before, const FacetProject& lod) {
     double area[2]{};
     int mixed = 0;
     for (std::size_t f = 0; f < m.faces.size(); ++f) {
-        Index id = m.face_paint[f];
+        std::size_t id = m.face_paint[f];
         const auto t = m.faces[f];
         if (id == 5 || id == 6) {
             continue; // detached frozen defect in the second test
@@ -68,7 +113,7 @@ void check_swatch(const FacetProject& before, const FacetProject& lod) {
         } else {
             check(id == 0 || id == 15, "unexpected palette label");
         }
-        for (Index v : t) {
+        for (std::size_t v : t) {
             check(id ? m.vertices[v].x >= n / 2 : m.vertices[v].x <= n / 2,
                   "flat color seam crossed or mislabelled");
         }
@@ -98,7 +143,7 @@ void compact_and_roundtrip(const std::filesystem::path& dir) {
 }
 void topology_paths() {
     auto p = swatch();
-    Index a = static_cast<Index>(p.mesh.vertices.size());
+    std::size_t a = p.mesh.vertices.size();
     p.mesh.vertices.insert(p.mesh.vertices.end(),
                            {{20, 0, 0}, {21, 0, 0}, {20, 1, 0}});
     p.mesh.faces.insert(p.mesh.faces.end(), 2, Triangle{a, a + 1, a + 2});
@@ -119,7 +164,8 @@ void topology_paths() {
     auto before = sides;
     auto rr = process(sides, 2, {}, Mode::repair_only);
     check(rr.path == Path::repaired && rr.subdivided_faces == 1 &&
-              sides.face_paint == std::vector<Index>{7, palette_size, 7, 7},
+              sides.face_paint ==
+                  std::vector<std::size_t>{7, palette_size, 7, 7},
           "repaired side did not inherit uniform paint");
     for (int j = 0; j < 3; ++j) {
         check(same(sides.vertices[sides.faces[1][j]],
@@ -144,6 +190,7 @@ int main(int argc, char** argv) {
     try {
         check(argc == 2, "expected a scratch directory");
         std::filesystem::create_directories(argv[1]);
+        full_width_indices();
         compact_and_roundtrip(argv[1]);
         topology_paths();
         std::cout

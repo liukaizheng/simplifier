@@ -45,10 +45,10 @@ struct BVH {
         std::size_t first = 0, end = 0, left = 0, right = 0;
     };
     const Mesh& m;
-    std::vector<Index> order;
+    std::vector<std::size_t> order;
     std::vector<Node> nodes;
     explicit BVH(const Mesh& mesh) : m(mesh), order(mesh.faces.size()) {
-        std::iota(order.begin(), order.end(), Index(0));
+        std::iota(order.begin(), order.end(), std::size_t(0));
         build(0, order.size());
     }
     std::size_t build(std::size_t first, std::size_t end) {
@@ -66,15 +66,15 @@ struct BVH {
             int axis = extent.x >= extent.y && extent.x >= extent.z ? 0
                        : extent.y >= extent.z                       ? 1
                                                                     : 2;
-            auto key = [&](Index f) {
+            auto key = [&](std::size_t f) {
                 auto t = m.faces[f];
                 auto p = m.vertices[t[0]] + m.vertices[t[1]] + m.vertices[t[2]];
                 return axis == 0 ? p.x : axis == 1 ? p.y : p.z;
             };
             auto mid = first + (end - first) / 2;
-            std::nth_element(order.begin() + first, order.begin() + mid,
-                             order.begin() + end,
-                             [&](Index a, Index b) { return key(a) < key(b); });
+            std::nth_element(
+                order.begin() + first, order.begin() + mid, order.begin() + end,
+                [&](std::size_t a, std::size_t b) { return key(a) < key(b); });
             auto l = build(first, mid), r = build(mid, end);
             nodes[i].left = l;
             nodes[i].right = r;

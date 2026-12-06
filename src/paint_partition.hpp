@@ -2,6 +2,7 @@
 #include "facet_internal.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -70,8 +71,8 @@ inline Polygon clip(Polygon poly) {
 
 class Partition {
     using Key = std::pair<std::int64_t, std::int64_t>;
-    std::map<Key, Index> cells;
-    Index vertex(UV p) {
+    std::map<Key, std::size_t> cells;
+    std::size_t vertex(UV p) {
         p.x = std::clamp(p.x, 0., 1.);
         p.y = std::clamp(p.y, 0., 1.);
         if (p.x < uv_eps) {
@@ -101,16 +102,16 @@ class Partition {
                 }
             }
         }
-        if (s.uvs.size() >= std::numeric_limits<Index>::max()) {
-            throw std::length_error(
-                "paint subdivision exceeds 32-bit index capacity");
+        if (s.uvs.size() >= std::numeric_limits<std::size_t>::max()) {
+            throw std::length_error("paint subdivision exceeds index capacity");
         }
-        auto id = static_cast<Index>(s.uvs.size());
+        auto id = s.uvs.size();
         s.uvs.push_back(weights(p));
         cells.emplace(k, id);
         return id;
     }
-    void triangle(Index a, Index b, Index c, std::uint8_t label) {
+    void triangle(std::size_t a, std::size_t b, std::size_t c,
+                  std::uint8_t label) {
         s.triangles.push_back({a, b, c});
         s.labels.push_back(label);
     }
@@ -133,9 +134,9 @@ public:
         if (!(area > 0)) {
             return;
         } // includes contacts along the parent rim
-        std::vector<Index> ring;
+        std::vector<std::size_t> ring;
         for (auto p : poly) {
-            Index id = vertex(p);
+            std::size_t id = vertex(p);
             if (ring.empty() || ring.back() != id) {
                 ring.push_back(id);
             }
@@ -153,7 +154,7 @@ public:
         // A corner fan could produce zero-area triangles at hanging nodes.
         // The mean is strictly interior to a convex polygon of positive area.
         UV center{};
-        for (Index id : ring) {
+        for (std::size_t id : ring) {
             auto p = uv(s.uvs[id]);
             center.x += p.x;
             center.y += p.y;

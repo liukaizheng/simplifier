@@ -8,18 +8,22 @@
 
 namespace fm::cli::prep {
 using namespace fm::detail;
-constexpr Index nil = std::numeric_limits<Index>::max();
-inline Index next(Index h) { return h % 3 == 2 ? h - 2 : h + 1; }
-inline Index prev(Index h) { return h % 3 == 0 ? h + 2 : h - 1; }
-inline Index from(const Mesh& m, Index h) { return m.faces[h / 3][h % 3]; }
-inline Index to(const Mesh& m, Index h) { return from(m, next(h)); }
-inline Index tip(const Mesh& m, Index h) { return from(m, prev(h)); }
-inline Index append_vertex(Mesh& m, Vec3 p) {
-    if (m.vertices.size() + 1 >= nil) {
+constexpr std::size_t nil = std::numeric_limits<std::size_t>::max();
+inline std::size_t next(std::size_t h) { return h % 3 == 2 ? h - 2 : h + 1; }
+inline std::size_t prev(std::size_t h) { return h % 3 == 0 ? h + 2 : h - 1; }
+inline std::size_t from(const Mesh& m, std::size_t h) {
+    return m.faces[h / 3][h % 3];
+}
+inline std::size_t to(const Mesh& m, std::size_t h) { return from(m, next(h)); }
+inline std::size_t tip(const Mesh& m, std::size_t h) {
+    return from(m, prev(h));
+}
+inline std::size_t append_vertex(Mesh& m, Vec3 p) {
+    if (m.vertices.size() >= nil - 1) {
         throw std::length_error(
             "topology preprocessing exceeds vertex index capacity");
     }
-    Index i = static_cast<Index>(m.vertices.size());
+    std::size_t i = m.vertices.size();
     m.vertices.push_back(p);
     return i;
 }
@@ -53,25 +57,25 @@ struct Frame {
     }
 };
 struct Sets {
-    std::vector<Index> parent;
+    std::vector<std::size_t> parent;
     explicit Sets(std::size_t n) : parent(n) {
-        std::iota(parent.begin(), parent.end(), Index{0});
+        std::iota(parent.begin(), parent.end(), std::size_t{0});
     }
-    Index root(Index i) {
+    std::size_t root(std::size_t i) {
         while (i != parent[i]) {
             parent[i] = parent[parent[i]];
             i = parent[i];
         }
         return i;
     }
-    void join(Index a, Index b) {
+    void join(std::size_t a, std::size_t b) {
         a = root(a);
         b = root(b);
         if (a != b) {
             parent[a] = b;
         }
     }
-    void pair_sides(Index a, Index b) {
+    void pair_sides(std::size_t a, std::size_t b) {
         join(a, next(b));
         join(next(a), b);
     }

@@ -10,9 +10,9 @@ namespace fm {
 namespace {
 using namespace detail;
 using namespace paint;
-constexpr Index nil = std::numeric_limits<Index>::max();
+constexpr std::size_t nil = std::numeric_limits<std::size_t>::max();
 using Corners3 = std::array<Vec3, 3>;
-Corners3 positions(const Mesh& m, Index f) {
+Corners3 positions(const Mesh& m, std::size_t f) {
     const auto t = m.faces[f];
     return {m.vertices.at(t[0]), m.vertices.at(t[1]), m.vertices.at(t[2])};
 }
@@ -67,16 +67,13 @@ struct Basis {
     }
 };
 
-std::uint64_t edge_key(Index a, Index b) {
-    return (std::uint64_t(std::min(a, b)) << 32) | std::max(a, b);
-}
 struct Surface {
     const FacetProject& src;
     std::vector<Triangle> adj;
-    std::vector<Index> seen;
+    std::vector<std::size_t> seen;
     // A painter subdivision is conforming INSIDE a parent, but two parent
     // faces can have completely different paint knots along their shared edge.
-    std::unordered_map<std::uint64_t, std::vector<double>> knots;
+    std::unordered_map<EdgeKey, std::vector<double>, EdgeKeyHash> knots;
     explicit Surface(const FacetProject& p)
         : src(p), adj(p.mesh.faces.size(), {nil, nil, nil}),
           seen(adj.size(), nil) {
@@ -85,14 +82,14 @@ struct Surface {
             if (count != 2) {
                 return;
             }
-            Index h = edge[0].h, k = edge[1].h;
+            std::size_t h = edge[0].h, k = edge[1].h;
             if (m.faces[h / 3][h % 3] != m.faces[k / 3][k % 3]) {
                 adj[h / 3][h % 3] = k / 3;
                 adj[k / 3][k % 3] = h / 3;
             }
         });
-        for (Index f = 0; f < adj.size(); ++f) {
-            Index id = m.face_paint[f];
+        for (std::size_t f = 0; f < adj.size(); ++f) {
+            std::size_t id = m.face_paint[f];
             if (id < palette_size) {
                 continue;
             }
@@ -118,7 +115,8 @@ struct Surface {
     // local window, and never continue through a back-facing fold. In
     // particular a coincident/disconnected sheet is not a candidate even at
     // distance zero.
-    std::vector<Index> chart(const Basis& dst, Index seed, Index stamp) {
+    std::vector<std::size_t> chart(const Basis& dst, std::size_t seed,
+                                   std::size_t stamp) {
         const auto& m = src.mesh;
         Vec3 lo = dst.p[0], hi = lo;
         auto extend = [&](Vec3 v) {
@@ -136,10 +134,10 @@ struct Surface {
         double pad = dst.scale * .25;
         lo = lo - Vec3{pad, pad, pad};
         hi = hi + Vec3{pad, pad, pad};
-        std::vector<Index> work{seed}, patch;
+        std::vector<std::size_t> work{seed}, patch;
         seen[seed] = stamp;
         for (std::size_t k = 0; k < work.size(); ++k) {
-            Index f = work[k];
+            std::size_t f = work[k];
             auto [a, b, c] = positions(m, f);
             if (std::max({a.x, b.x, c.x}) < lo.x ||
                 std::min({a.x, b.x, c.x}) > hi.x ||
@@ -154,7 +152,7 @@ struct Surface {
             } else if (f != seed) {
                 continue;
             }
-            for (Index n : adj[f]) {
+            for (std::size_t n : adj[f]) {
                 if (n != nil && seen[n] != stamp) {
                     seen[n] = stamp;
                     work.push_back(n);
@@ -206,7 +204,7 @@ struct Surface {
         }
         out.add(clip(std::move(poly)), label);
     }
-    void overlay(Partition& out, const Basis& dst, Index f) const {
+    void overlay(Partition& out, const Basis& dst, std::size_t f) const {
         const auto t = src.mesh.faces[f];
         std::array<UV, 3> p;
         for (int i = 0; i < 3; ++i) {
@@ -219,7 +217,7 @@ struct Surface {
         if (parent.size() < 3) {
             return;
         }
-        Index id = src.mesh.face_paint[f];
+        std::size_t id = src.mesh.face_paint[f];
         if (id < palette_size) {
             if (knots.empty()) {
                 out.add(parent, static_cast<std::uint8_t>(id));
@@ -235,8 +233,8 @@ struct Surface {
             }
         }
     }
-    std::uint8_t label_at(Index f, UV p) const {
-        Index id = src.mesh.face_paint[f];
+    std::uint8_t label_at(std::size_t f, UV p) const {
+        std::size_t id = src.mesh.face_paint[f];
         if (id < palette_size) {
             return static_cast<std::uint8_t>(id);
         }
@@ -265,14 +263,14 @@ struct Surface {
     // gaps, or numerical ambiguity). A shared lattice always gives painter a
     // valid partition, unlike independent recursively sampled triangles.
     Subdivision sample(const Basis& dst,
-                       const std::vector<Index>& patch) const {
+                       const std::vector<std::size_t>& patch) const {
         std::vector<Basis> bases;
         bases.reserve(patch.size());
         for (auto f : patch) {
             bases.emplace_back(positions(src.mesh, f));
         }
         constexpr int n = 16;
-        Index ids[n + 1][n + 1]{};
+        std::size_t ids[n + 1][n + 1]{};
         Subdivision s;
         s.uvs.assign(corners.begin(), corners.end());
         for (int i = 0; i <= n; ++i) {
@@ -284,17 +282,17 @@ struct Surface {
                 } else if (j == n) {
                     ids[i][j] = 2;
                 } else {
-                    ids[i][j] = static_cast<Index>(s.uvs.size());
+                    ids[i][j] = s.uvs.size();
                     s.uvs.push_back(weights({double(i) / n, double(j) / n}));
                 }
             }
         }
-        auto sample_tri = [&](Index a, Index b, Index c) {
+        auto sample_tri = [&](std::size_t a, std::size_t b, std::size_t c) {
             const auto &u = s.uvs[a], &v = s.uvs[b], &w = s.uvs[c];
             auto q =
                 dst.world({(u[1] + v[1] + w[1]) / 3, (u[2] + v[2] + w[2]) / 3});
             double best = std::numeric_limits<double>::infinity();
-            Index face = patch.front();
+            std::size_t face = patch.front();
             UV point{};
             for (std::size_t k = 0; k < bases.size(); ++k) {
                 double d2;
@@ -354,14 +352,14 @@ void remove_redundant_cells(Subdivision& s) {
     }
     compact.triangles = std::move(flat.faces);
     compact.labels.reserve(flat.face_paint.size());
-    for (Index label : flat.face_paint) {
+    for (std::size_t label : flat.face_paint) {
         compact.labels.push_back(static_cast<std::uint8_t>(label));
     }
     if (!subdivision_error(compact)) {
         s = std::move(compact);
     }
 }
-Index store(FacetProject& p, Subdivision s, bool compact = true) {
+std::size_t store(FacetProject& p, Subdivision s, bool compact = true) {
     auto id = s.labels.front();
     if (std::all_of(s.labels.begin(), s.labels.end(),
                     [&](auto l) { return l == id; })) {
@@ -373,7 +371,7 @@ Index store(FacetProject& p, Subdivision s, bool compact = true) {
     if (compact) {
         remove_redundant_cells(s);
     }
-    auto index = palette_size + static_cast<Index>(p.details.size());
+    auto index = palette_size + p.details.size();
     p.details.push_back(std::move(s));
     return index;
 }
@@ -383,7 +381,7 @@ Mesh make_transfer_mesh(const FacetProject& source) {
     paint::validate_project(source);
     Mesh lod{source.mesh.vertices, source.mesh.faces};
     lod.face_sources.resize(lod.faces.size());
-    std::iota(lod.face_sources.begin(), lod.face_sources.end(), Index{0});
+    std::iota(lod.face_sources.begin(), lod.face_sources.end(), std::size_t{0});
     return lod;
 }
 FacetProject reproject_paint(const FacetProject& source, Mesh lod,
@@ -403,19 +401,20 @@ FacetProject reproject_paint(const FacetProject& source, Mesh lod,
     auto& m = result.mesh;
     m.face_paint.resize(m.faces.size());
     const auto& colors = source.mesh.face_paint;
-    const bool one_color = colors.front() < palette_size &&
-                           std::all_of(
-                               colors.begin(), colors.end(),
-                               [&](Index c) { return c == colors.front(); });
+    const bool one_color =
+        colors.front() < palette_size &&
+        std::all_of(
+            colors.begin(), colors.end(),
+            [&](std::size_t c) { return c == colors.front(); });
     PaintTransferStats r;
     std::optional<Surface> surface;
-    for (Index f = 0; f < m.faces.size(); ++f) {
-        Index seed = m.face_sources[f];
+    for (std::size_t f = 0; f < m.faces.size(); ++f) {
+        std::size_t seed = m.face_sources[f];
         if (seed >= colors.size()) {
             throw std::invalid_argument("paint source face out of range");
         }
         auto orig = positions(source.mesh, seed), pts = positions(m, f);
-        Index id = colors[seed];
+        std::size_t id = colors[seed];
         if (std::equal(orig.begin(), orig.end(), pts.begin(), same)) {
             m.face_paint[f] =
                 id < palette_size
@@ -437,7 +436,7 @@ FacetProject reproject_paint(const FacetProject& source, Mesh lod,
         if (id < palette_size &&
             std::all_of(
                 patch.begin(), patch.end(),
-                [&](Index k) { return colors[k] == id; })) {
+                [&](std::size_t k) { return colors[k] == id; })) {
             m.face_paint[f] = id;
             ++r.projected_faces;
             continue;

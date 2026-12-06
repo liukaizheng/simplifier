@@ -1,5 +1,6 @@
 #include "topology_detail.hpp"
 #include "strict_internal.hpp"
+#include <cstdint>
 
 namespace fm::cli::prep {
 namespace {
@@ -13,8 +14,8 @@ struct Audit {
     // In ORIGINAL IDs: each anomalous edge, opposite vertex and winding of
     // every incident side (including multiplicity). Also preserve original
     // directed rims.
-    std::vector<std::array<Index, 4>> defects;
-    std::vector<std::array<Index, 2>> rim;
+    std::vector<std::array<std::size_t, 4>> defects;
+    std::vector<std::array<std::size_t, 2>> rim;
     std::size_t components = 0;
     std::int64_t chi = 0;
 };
@@ -23,12 +24,12 @@ struct Marks {
     explicit Marks(std::size_t n) : seed(n), lock(n) {}
 };
 Audit audit(const Mesh& m, const Edges& edges,
-            const std::vector<Index>* provenance, Marks* marks) {
-    auto old = [&](Index v) {
+            const std::vector<std::size_t>* provenance, Marks* marks) {
+    auto old = [&](std::size_t v) {
         if (!provenance) {
             return v;
         }
-        Index id = provenance->at(v);
+        std::size_t id = provenance->at(v);
         verify(id != nil,
                "unexpected boundary or defective edge outside protected patch");
         return id;
@@ -38,7 +39,7 @@ Audit audit(const Mesh& m, const Edges& edges,
     std::vector<unsigned char> used(m.vertices.size());
     std::size_t ne = 0;
     edges.groups([&](const Side* sides, std::size_t n) {
-        Index u = sides[0].lo, v = sides[0].hi, h = sides[0].h;
+        std::size_t u = sides[0].lo, v = sides[0].hi, h = sides[0].h;
         ++ne;
         used[u] = used[v] = 1;
         shells.join(u, v);
@@ -59,18 +60,18 @@ Audit audit(const Mesh& m, const Edges& edges,
                 marks->seed[tip(m, h)] = 1;
             }
         }
-        Index lo = old(u), hi = old(v);
+        std::size_t lo = old(u), hi = old(v);
         if (hi < lo) {
             std::swap(lo, hi);
         }
         for (std::size_t j = 0; j < n; ++j) {
-            Index e = sides[j].h;
+            std::size_t e = sides[j].h;
             a.defects.push_back(
-                {lo, hi, old(tip(m, e)), Index(old(from(m, e)) == lo)});
+                {lo, hi, old(tip(m, e)), std::size_t(old(from(m, e)) == lo)});
         }
     });
     std::size_t nv = 0;
-    for (Index v = 0; v < used.size(); ++v) {
+    for (std::size_t v = 0; v < used.size(); ++v) {
         if (used[v]) {
             ++nv;
             a.components += shells.root(v) == v;
@@ -84,9 +85,9 @@ Audit audit(const Mesh& m, const Edges& edges,
 struct Patch {
     Audit before;
     Mesh work;
-    std::vector<Index> pins; // pins are the first work-input vertices; each
-                             // maps to an original ID
-    std::vector<Index> frozen;
+    std::vector<std::size_t> pins; // pins are the first work-input vertices;
+                                   // each maps to an original ID
+    std::vector<std::size_t> frozen;
 };
 Patch partition(const Mesh& m) {
     Patch p;
@@ -95,12 +96,12 @@ Patch partition(const Mesh& m) {
     Marks marks(V);
     p.before = audit(m, edges, nullptr, &marks);
     std::vector<unsigned char> hold(F);
-    for (Index f = 0; f < F; ++f) {
+    for (std::size_t f = 0; f < F; ++f) {
         auto t = m.faces[f];
         if (marks.seed[t[0]] || marks.seed[t[1]] || marks.seed[t[2]]) {
             p.frozen.push_back(f);
             hold[f] = 1;
-            for (Index v : t) {
+            for (std::size_t v : t) {
                 marks.lock[v] = 1;
             }
         }
@@ -114,9 +115,9 @@ Patch partition(const Mesh& m) {
     // survive stitching.
     Sets fans(3 * F);
     edges.groups([&](const Side* sides, std::size_t n) {
-        Index a = nil, b = nil;
+        std::size_t a = nil, b = nil;
         for (std::size_t j = 0; j < n; ++j) {
-            Index h = sides[j].h;
+            std::size_t h = sides[j].h;
             if (hold[h / 3]) {
                 continue;
             }
@@ -132,10 +133,10 @@ Patch partition(const Mesh& m) {
             fans.pair_sides(a, b);
         }
     });
-    std::vector<Index> first(V, nil), id(3 * F, nil);
-    for (Index h = 0; h < 3 * F; ++h) {
+    std::vector<std::size_t> first(V, nil), id(3 * F, nil);
+    for (std::size_t h = 0; h < 3 * F; ++h) {
         if (!hold[h / 3]) {
-            Index v = from(m, h), r = fans.root(h);
+            std::size_t v = from(m, h), r = fans.root(h);
             if (first[v] == nil) {
                 first[v] = r;
             } else if (first[v] != r) {
@@ -147,7 +148,7 @@ Patch partition(const Mesh& m) {
     // collapse can introduce a new edge between two copies that will later be
     // identified.
     const auto seam = marks.lock;
-    for (Index f = 0; f < F; ++f) {
+    for (std::size_t f = 0; f < F; ++f) {
         if (!hold[f]) {
             auto t = m.faces[f];
             if (seam[t[0]] || seam[t[1]] || seam[t[2]]) {
@@ -159,22 +160,22 @@ Patch partition(const Mesh& m) {
     }
     p.work.vertices.reserve(V);
     p.work.faces.reserve(F - p.frozen.size());
-    for (Index h = 0; h < 3 * F; ++h) {
+    for (std::size_t h = 0; h < 3 * F; ++h) {
         if (!hold[h / 3] && marks.lock[from(m, h)]) {
-            Index& i = id[fans.root(h)];
+            std::size_t& i = id[fans.root(h)];
             if (i == nil) {
-                Index v = from(m, h);
+                std::size_t v = from(m, h);
                 i = append_vertex(p.work, m.vertices[v]);
                 p.pins.push_back(v);
             }
         }
     }
-    for (Index f = 0; f < F; ++f) {
+    for (std::size_t f = 0; f < F; ++f) {
         if (!hold[f]) {
             Triangle t;
-            for (Index j = 0; j < 3; ++j) {
-                Index h = 3 * f + j;
-                Index& i = id[fans.root(h)];
+            for (std::size_t j = 0; j < 3; ++j) {
+                std::size_t h = 3 * f + j;
+                std::size_t& i = id[fans.root(h)];
                 if (i == nil) {
                     i = append_vertex(p.work, m.vertices[from(m, h)]);
                 }
@@ -191,26 +192,26 @@ Patch partition(const Mesh& m) {
     }
     return p;
 }
-Mesh stitch(const Mesh& src, Patch& p, std::vector<Index>& survivors) {
+Mesh stitch(const Mesh& src, Patch& p, std::vector<std::size_t>& survivors) {
     Mesh lod;
-    std::vector<Index> old_to_lod(src.vertices.size(), nil), provenance;
+    std::vector<std::size_t> old_to_lod(src.vertices.size(), nil), provenance;
     std::vector<unsigned char> saw_pin(p.pins.size());
-    auto insert = [&](Vec3 pos, Index old) {
+    auto insert = [&](Vec3 pos, std::size_t old) {
         provenance.push_back(old);
         return append_vertex(lod, pos);
     };
-    auto original = [&](Index old) {
+    auto original = [&](std::size_t old) {
         auto& i = old_to_lod[old];
         if (i == nil) {
             i = insert(src.vertices[old], old);
         }
         return i;
     };
-    for (Index i = 0; i < p.work.vertices.size(); ++i) {
-        Index work_id = survivors.at(i);
+    for (std::size_t i = 0; i < p.work.vertices.size(); ++i) {
+        std::size_t work_id = survivors.at(i);
         auto point = p.work.vertices[i];
         if (work_id < p.pins.size()) {
-            Index old = p.pins[work_id];
+            std::size_t old = p.pins[work_id];
             verify(same(point, src.vertices[old]), "a seam pin moved");
             saw_pin[work_id] = 1;
             survivors[i] = original(old);
@@ -267,8 +268,8 @@ void frozen_lod(Mesh& mesh, std::size_t target, const Options& opt,
     Options constrained = opt;
     constrained.pinned_vertices.resize(p.pins.size());
     std::iota(constrained.pinned_vertices.begin(),
-              constrained.pinned_vertices.end(), Index{0});
-    std::vector<Index> survivors;
+              constrained.pinned_vertices.end(), std::size_t{0});
+    std::vector<std::size_t> survivors;
     // Unchanged relative tolerance on a smaller bbox is at least as
     // conservative. Report the resulting absolute bound relative to the
     // ORIGINAL bbox for CLI comparability.

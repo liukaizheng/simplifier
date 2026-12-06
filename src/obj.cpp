@@ -2,7 +2,6 @@
 #include <charconv>
 #include <cmath>
 #include <fstream>
-#include <limits>
 #include <stdexcept>
 #include <string_view>
 
@@ -75,30 +74,33 @@ Mesh read_obj(const std::string& path) {
                 throw error(
                     "expected exactly three finite vertex coordinates (x y z)");
             }
-            if (mesh.vertices.size() + 1 >= std::numeric_limits<Index>::max()) {
-                throw error("too many vertices");
-            }
             mesh.vertices.push_back(p);
         } else if (tag == "f") {
             Triangle t;
-            auto n = static_cast<std::int64_t>(mesh.vertices.size());
-            for (Index& v : t) {
+            const auto n = mesh.vertices.size();
+            for (std::size_t& v : t) {
                 auto w = token(s);
-                std::int64_t i;
-                if (!number(w.substr(0, w.find('/')), i) || i == 0 || i > n ||
-                    i < -n) {
-                    throw error("invalid face index (must refer to a preceding "
-                                "vertex)");
+                w = w.substr(0, w.find('/'));
+                const bool relative = !w.empty() && w.front() == '-';
+                if (!w.empty() && (relative || w.front() == '+')) {
+                    w.remove_prefix(1);
                 }
-                v = static_cast<Index>(i > 0 ? i - 1 : n + i);
+                if (!w.empty()) {
+                    const auto end = w.data() + w.size();
+                    std::size_t i;
+                    const auto r = std::from_chars(w.data(), end, i);
+                    if (r.ec == std::errc{} && r.ptr == end && i > 0 &&
+                        i <= n) {
+                        v = relative ? n - i : i - 1;
+                        continue;
+                    }
+                }
+                throw error("invalid face index (must refer to a preceding "
+                            "vertex)");
             }
             if (!token(s).empty()) {
                 throw error(
                     "non-triangular face; triangulate before simplifying");
-            }
-            if (mesh.faces.size() + 1 >=
-                std::numeric_limits<Index>::max() / 3) {
-                throw error("too many faces");
             }
             mesh.faces.push_back(t);
         }

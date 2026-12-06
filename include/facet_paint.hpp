@@ -1,5 +1,6 @@
 #pragma once
 #include "feature_mesh.hpp"
+#include <cstdint>
 
 namespace fm {
 // Facet Studio V1: each UV is three barycentric weights in the ordered

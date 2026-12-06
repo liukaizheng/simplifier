@@ -1,6 +1,7 @@
 #include "facet_internal.hpp"
 #include "geometry.hpp"
 #include "json_reader.hpp"
+#include "mesh_edges.hpp"
 #include <algorithm>
 #include <fstream>
 #include <limits>
@@ -8,7 +9,10 @@
 
 namespace fm {
 namespace paint {
-constexpr Index limit = std::numeric_limits<Index>::max();
+using detail::edge_key;
+using detail::EdgeKey;
+using detail::EdgeKeyHash;
+constexpr std::size_t limit = std::numeric_limits<std::size_t>::max();
 
 // Same barycentric partition checks/tolerances as painter's validateFace.
 const char* subdivision_error(const Subdivision& s) {
@@ -37,12 +41,12 @@ const char* subdivision_error(const Subdivision& s) {
             return "weights must sum to one";
         }
     }
-    std::unordered_map<std::uint64_t, int>
+    std::unordered_map<EdgeKey, int, EdgeKeyHash>
         edges; // +/-1: unpaired direction, 0: closed
     std::vector<bool> used(s.uvs.size());
     double area = 0;
     for (auto t : s.triangles) {
-        for (Index v : t) {
+        for (std::size_t v : t) {
             if (v >= s.uvs.size()) {
                 return "subtriangle index out of range";
             }
@@ -56,10 +60,9 @@ const char* subdivision_error(const Subdivision& s) {
         }
         area += d;
         for (int j = 0; j < 3; ++j) {
-            Index u = t[j], v = t[(j + 1) % 3];
-            auto key = (std::uint64_t(std::min(u, v)) << 32) | std::max(u, v);
+            std::size_t u = t[j], v = t[(j + 1) % 3];
             const int dir = u < v ? 1 : -1;
-            auto [it, inserted] = edges.emplace(key, dir);
+            auto [it, inserted] = edges.emplace(edge_key(u, v), dir);
             if (!inserted) {
                 if (it->second != -dir) {
                     return "overlapping or unpaired subtriangle edges";
@@ -68,10 +71,9 @@ const char* subdivision_error(const Subdivision& s) {
             }
         }
     }
-    for (auto [key, dir] : edges) {
+    for (const auto& [key, dir] : edges) {
         if (dir) {
-            const auto &a = s.uvs[key >> 32],
-                       &b = s.uvs[static_cast<Index>(key)];
+            const auto &a = s.uvs[key.first], &b = s.uvs[key.second];
             bool rim = false;
             for (int j = 0; j < 3; ++j) {
                 rim |= std::abs(a[j]) < eps && std::abs(b[j]) < eps;
@@ -116,7 +118,7 @@ void validate_project(const FacetProject& p) {
             throw std::invalid_argument("degenerate facet parent at face " +
                                         std::to_string(f));
         }
-        Index id = m.face_paint[f];
+        std::size_t id = m.face_paint[f];
         if (id >= palette_size && id - palette_size >= p.details.size()) {
             throw std::invalid_argument("missing paint subdivision at face " +
                                         std::to_string(f));
@@ -157,12 +159,12 @@ void fields(Reader& r, const char* const (&keys)[N], Fn fn) {
         }
     }
 }
-Index index(Reader& r) {
-    double n = r.number();
-    if (n < 0 || n >= limit || std::floor(n) != n) {
-        r.fail("expected a nonnegative 32-bit index");
+std::size_t index(Reader& r) {
+    const std::size_t n = r.unsigned_integer();
+    if (n == limit) {
+        r.fail("index exceeds capacity");
     }
-    return static_cast<Index>(n);
+    return n;
 }
 template <class Fn> auto triple(Reader& r, Fn item) {
     std::array<decltype(item()), 3> t;
@@ -217,13 +219,13 @@ void read_paint(Reader& r, FacetProject& p) {
             }
         });
         validate_face(s, p.mesh.face_paint.size());
-        Index id = s.labels.front();
+        std::size_t id = s.labels.front();
         if (!std::all_of(s.labels.begin(), s.labels.end(),
                          [id](auto l) { return l == id; })) {
             if (p.details.size() >= limit - palette_size) {
                 r.fail("too many paint subdivisions");
             }
-            id = palette_size + static_cast<Index>(p.details.size());
+            id = palette_size + p.details.size();
             p.details.push_back(std::move(s));
         }
         p.mesh.face_paint.push_back(id);
@@ -307,7 +309,7 @@ FacetProject read_facet(const std::string& path) {
 void write_facet(const std::string& path, const FacetProject& p) {
     validate_project(p);
     for (std::size_t f = 0; f < p.mesh.face_paint.size(); ++f) {
-        Index id = p.mesh.face_paint[f];
+        std::size_t id = p.mesh.face_paint[f];
         if (id >= palette_size) {
             validate_face(p.details[id - palette_size], f);
         }
@@ -326,7 +328,7 @@ void write_facet(const std::string& path, const FacetProject& p) {
     out << R"(,"triangles":)";
     put_array(out, p.mesh.faces, row);
     out << R"(},"subdivisions":)";
-    put_array(out, p.mesh.face_paint, [&](Index id) {
+    put_array(out, p.mesh.face_paint, [&](std::size_t id) {
         if (id < palette_size) {
             out << R"({"uvs":[[1,0,0],[0,1,0],[0,0,1]],"triangles":[[0,1,2]],"labels":[)";
             number(id);

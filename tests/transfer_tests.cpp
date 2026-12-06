@@ -21,23 +21,23 @@ Subdivision tip(double t, std::uint8_t ink, std::uint8_t base) {
             {{0, 3, 4}, {3, 1, 2}, {3, 2, 4}},
             {ink, base, base}};
 }
-constexpr Index n = 8;
+constexpr std::size_t n = 8;
 FacetProject swatch() {
     FacetProject p;
     p.name = "local paint knots";
-    for (Index y = 0; y <= n; ++y) {
-        for (Index x = 0; x <= n; ++x) {
+    for (std::size_t y = 0; y <= n; ++y) {
+        for (std::size_t x = 0; x <= n; ++x) {
             p.mesh.vertices.push_back(
                 {20. + x, -10. + y, 2. + .25 * x - .5 * y});
         }
     }
-    for (Index y = 0; y < n; ++y) {
-        for (Index x = 0; x < n; ++x) {
-            Index a = y * (n + 1) + x, b = a + 1, d = a + n + 1, c = d + 1;
+    for (std::size_t y = 0; y < n; ++y) {
+        for (std::size_t x = 0; x < n; ++x) {
+            std::size_t a = y * (n + 1) + x, b = a + 1, d = a + n + 1,
+                        c = d + 1;
             p.mesh.faces.insert(p.mesh.faces.end(), {{a, b, c}, {a, c, d}});
             for (int j = 0; j < 2; ++j) {
-                p.mesh.face_paint.push_back(
-                    palette_size + static_cast<Index>(p.details.size()));
+                p.mesh.face_paint.push_back(palette_size + p.details.size());
                 // Different cuts on each side of the original diagonal. Half
                 // the brush tips are much too small for a sampling grid.
                 p.details.push_back(
@@ -47,7 +47,7 @@ FacetProject swatch() {
     }
     return p;
 }
-P points(const Mesh& m, Index f) {
+P points(const Mesh& m, std::size_t f) {
     auto [a, b, c] = m.faces[f];
     return {m.vertices[a], m.vertices[b], m.vertices[c]};
 }
@@ -61,13 +61,13 @@ double area(Vec3 a, Vec3 b, Vec3 c) {
 }
 struct Piece {
     P p;
-    Index label;
+    std::size_t label;
 };
 std::vector<Piece> pieces(const FacetProject& p) {
     std::vector<Piece> out;
-    for (Index f = 0; f < p.mesh.faces.size(); ++f) {
+    for (std::size_t f = 0; f < p.mesh.faces.size(); ++f) {
         auto tri = points(p.mesh, f);
-        Index id = p.mesh.face_paint[f];
+        std::size_t id = p.mesh.face_paint[f];
         if (id < palette_size) {
             out.push_back({tri, id});
         } else {
@@ -148,7 +148,7 @@ void dense_swatch(const std::filesystem::path& dir) {
 void uniform_halves() {
     auto p = swatch();
     p.details.clear();
-    for (Index f = 0; f < p.mesh.faces.size(); ++f) {
+    for (std::size_t f = 0; f < p.mesh.faces.size(); ++f) {
         p.mesh.face_paint[f] = (f / 2) % n < n / 2 ? 0 : 15;
     }
     auto lod = make_transfer_mesh(p);
@@ -231,7 +231,7 @@ void topology(const std::filesystem::path& dir) {
     auto m = make_transfer_mesh(p);
     auto rep = process(m, 2, {}, Mode::repair_only);
     check(rep.subdivided_faces == 1 && rep.path == Path::repaired &&
-              m.face_sources == std::vector<Index>{0, 1, 1, 1},
+              m.face_sources == std::vector<std::size_t>{0, 1, 1, 1},
           "lost repaired-side source IDs");
     PaintTransferStats stats;
     auto lod = reproject_paint(p, std::move(m), &stats);
@@ -245,7 +245,7 @@ void topology(const std::filesystem::path& dir) {
     }
     write_facet((dir / "repaired.facet.json").string(), lod);
     auto src = swatch();
-    Index a = static_cast<Index>(src.mesh.vertices.size());
+    std::size_t a = src.mesh.vertices.size();
     src.mesh.vertices.insert(src.mesh.vertices.end(),
                              {{40, 0, 0}, {41, 0, 0}, {40, 1, 0}});
     src.mesh.faces.insert(src.mesh.faces.end(), 2, Triangle{a, a + 1, a + 2});

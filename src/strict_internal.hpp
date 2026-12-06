@@ -16,5 +16,5 @@ struct MeshIssue : std::invalid_argument {
 // This is an identity map for pins, not a map of all original vertices to
 // collapse clusters.
 Stats simplify_with_survivors(Mesh&, std::size_t, const Options&,
-                              std::vector<Index>&);
+                              std::vector<std::size_t>&);
 } // namespace fm::detail

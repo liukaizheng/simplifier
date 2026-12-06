@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 #if defined(_WIN32)
@@ -49,24 +50,28 @@ template <class T> T number(std::string_view s) {
 } // namespace
 int main(int argc, char** argv) {
     try {
-        fm::Index n = argc > 1 ? number<fm::Index>(argv[1]) : 1024;
+        std::size_t n = argc > 1 ? number<std::size_t>(argv[1]) : 1024;
         double ratio = argc > 2 ? number<double>(argv[2]) : 0.25;
-        if (argc > 3 || n < 2 || n > 26000 || n % 2 ||
-            !(ratio > 0 && ratio <= 1)) {
-            throw std::invalid_argument("usage: grid_bench [even grid side: "
-                                        "2..26000] [retained fraction: (0,1]]");
+        if (argc > 3 || n < 2 || n % 2 || !(ratio > 0 && ratio <= 1)) {
+            throw std::invalid_argument("usage: grid_bench [even grid side >= "
+                                        "2] [retained fraction: (0,1]]");
+        }
+        // Two triangles per cell, at most six halfedges per triangle. The
+        // grid has fewer than 3 * n * n vertices for n >= 2.
+        if (n > std::numeric_limits<std::size_t>::max() / 12 / n) {
+            throw std::length_error("grid exceeds index capacity");
         }
         fm::Mesh m;
-        m.vertices.reserve(std::size_t(n + 1) * (n + 1));
-        m.faces.reserve(2ull * n * n);
-        for (fm::Index j = 0; j <= n; ++j) {
-            for (fm::Index i = 0; i <= n; ++i) {
+        m.vertices.reserve((n + 1) * (n + 1));
+        m.faces.reserve(2 * n * n);
+        for (std::size_t j = 0; j <= n; ++j) {
+            for (std::size_t i = 0; i <= n; ++i) {
                 double x = double(i) / n, y = double(j) / n;
                 m.vertices.push_back({x, y, surface(x, y)});
             }
         }
-        for (fm::Index j = 0; j < n; ++j) {
-            for (fm::Index i = 0; i < n; ++i) {
+        for (std::size_t j = 0; j < n; ++j) {
+            for (std::size_t i = 0; i < n; ++i) {
                 auto a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
                 m.faces.push_back({a, b, d});
                 m.faces.push_back({a, d, c});

@@ -25,7 +25,7 @@ using gpf::EdgeId;
 using gpf::FaceId;
 using gpf::HalfedgeId;
 using gpf::VertexId;
-constexpr Index nil = std::numeric_limits<Index>::max();
+constexpr std::size_t nil = std::numeric_limits<std::size_t>::max();
 constexpr double anchor_weight = 1e-4;
 [[noreturn]] void invalid(const std::string& message) {
     throw std::invalid_argument(message);
@@ -43,13 +43,14 @@ class EdgeQueue {
     static_assert(std::numeric_limits<double>::is_iec559 &&
                   sizeof(double) == sizeof(std::uint64_t));
     static constexpr unsigned bin_count = 1u << 15;
-    static constexpr Index rejected = nil - 1;
+    static constexpr std::size_t rejected = nil - 1;
     struct Bin {
-        Index head, tail;
+        std::size_t head, tail;
     };
     struct Entry {
-        Index next = nil;
-        Index scored_at = nil; // queued epoch, rejected, or nil (not queued)
+        std::size_t next = nil;
+        std::size_t scored_at =
+            nil; // queued epoch, rejected, or nil (not queued)
     };
     // Contents of a bin are read only while the corresponding bit is set.
     std::unique_ptr<Bin[]> bins =
@@ -62,7 +63,7 @@ class EdgeQueue {
 public:
     struct Item {
         EdgeId edge;
-        Index scored_at;
+        std::size_t scored_at;
         unsigned bin;
     };
     explicit EdgeQueue(std::size_t edges) : entries(edges) {}
@@ -74,9 +75,9 @@ public:
     void block(EdgeId e) { entries[e.idx].scored_at = rejected; }
     void discard(EdgeId e) { entries[e.idx].scored_at = nil; }
     bool empty() const { return active == 0; }
-    void push(EdgeId e, unsigned bin, Index epoch) {
+    void push(EdgeId e, unsigned bin, std::size_t epoch) {
         assert(!queued(e) && epoch < rejected && bin < bin_count);
-        const auto edge = static_cast<Index>(e.idx);
+        const auto edge = e.idx;
         entries[edge] = {nil, epoch};
         auto& list = bins[bin];
         const auto w = bin / 64, g = w / 64;
@@ -116,15 +117,15 @@ public:
 struct Move {
     Vec3 p;
     double cost;
-    Index keep, drop;
+    std::size_t keep, drop;
     EdgeId leg; // the other feature edge at drop, if any
     double bound;
 };
 struct Moves {
     std::array<Move, 4> items;
     int count = 0;
-    void add(Vec3 p, double cost, Index keep, Index drop, EdgeId leg = {},
-             double bound = 0) {
+    void add(Vec3 p, double cost, std::size_t keep, std::size_t drop,
+             EdgeId leg = {}, double bound = 0) {
         items[count++] = {p, cost, keep, drop, leg, bound};
     }
 };
@@ -138,15 +139,15 @@ class Engine {
     double scale = 0, normal_cos = 0;
     // The working connectivity lives in gpf. Original vertex/face IDs
     // remain stable, so geometry and per-face paint/provenance stay in place.
-    gpf::ManifoldMesh<gpf::Empty, gpf::Empty, Index> topology;
+    gpf::ManifoldMesh<gpf::Empty, gpf::Empty, std::size_t> topology;
     std::vector<Feature> features{{0, false}}; // edge property 0 = ordinary
     std::vector<Vec3> pos;
     std::vector<Quadric> quad;
     std::vector<Role> role;
-    std::vector<Index> link_marks;
-    Index link_epoch = 0;
+    std::vector<std::size_t> link_marks;
+    std::size_t link_epoch = 0;
 
-    bool live_vertex(Index v) const {
+    bool live_vertex(std::size_t v) const {
         return v < topology.n_vertices_capacity() &&
                !topology.vertex_is_deleted(VertexId{v});
     }
@@ -189,15 +190,15 @@ class Engine {
             mesh.face_sources.size() != mesh.faces.size()) {
             invalid("face_sources must have one entry per face");
         }
-        // Queue links use compact EdgeIds (at most three edges per face).
-        if (mesh.faces.size() > nil / 3 || mesh.vertices.size() >= nil) {
-            invalid("mesh exceeds 32-bit index capacity");
+        // Each triangle contributes at most six halfedges including twins.
+        if (mesh.faces.size() > nil / 6 || mesh.vertices.size() >= nil) {
+            invalid("mesh exceeds index capacity");
         }
     }
     void normalize_input() {
         const auto n = mesh.vertices.size(), m = mesh.faces.size();
         std::vector<unsigned char> referenced(n);
-        for (Index f = 0; f < m; ++f) {
+        for (std::size_t f = 0; f < m; ++f) {
             const auto& t = mesh.faces[f];
             if (t[0] >= n || t[1] >= n || t[2] >= n) {
                 invalid("index out of range at face " + std::to_string(f));
@@ -205,12 +206,12 @@ class Engine {
             if (t[0] == t[1] || t[1] == t[2] || t[2] == t[0]) {
                 invalid("repeated index at face " + std::to_string(f));
             }
-            for (Index v : t) {
+            for (std::size_t v : t) {
                 referenced[v] = 1;
             }
         }
         Vec3 lo = mesh.vertices[mesh.faces[0][0]], hi = lo;
-        for (Index i = 0; i < n; ++i) {
+        for (std::size_t i = 0; i < n; ++i) {
             Vec3 p = mesh.vertices[i];
             if (!finite(p)) {
                 invalid("non-finite coordinate at vertex " + std::to_string(i));
@@ -230,7 +231,7 @@ class Engine {
             invalid("invalid bounding box; rescale the input coordinates");
         }
         pos.resize(n);
-        for (Index i = 0; i < n; ++i) {
+        for (std::size_t i = 0; i < n; ++i) {
             if (referenced[i]) {
                 pos[i] = (mesh.vertices[i] - center) / scale;
             }
@@ -242,7 +243,7 @@ class Engine {
     }
     void build_quadrics() {
         quad.resize(pos.size());
-        for (Index f = 0; f < mesh.faces.size(); ++f) {
+        for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
             const auto& t = mesh.faces[f];
             Vec3 n = face_cross(t);
             const double twice_area = std::sqrt(norm2(n));
@@ -254,7 +255,7 @@ class Engine {
             n = n / twice_area;
             const double d = -dot(n, pos[t[0]]),
                          w = twice_area / 6.0; // one third of face area
-            for (Index v : t) {
+            for (std::size_t v : t) {
                 quad[v].plane(n, d, w);
                 quad[v].anchor(pos[v], anchor_weight * w);
             }
@@ -333,7 +334,7 @@ class Engine {
                     continue;
                 }
             }
-            id = static_cast<Index>(features.size());
+            id = features.size();
             features.push_back({0, rim});
             const auto [a, b] = topology.he_vertices(h);
             role[a.idx] = role[b.idx] = feature_endpoint;
@@ -345,7 +346,7 @@ class Engine {
         }
     }
     void classify_vertices() {
-        for (Index v : opt.pinned_vertices) {
+        for (std::size_t v : opt.pinned_vertices) {
             if (!live_vertex(v)) {
                 invalid("invalid or unreferenced pinned vertex");
             }
@@ -356,7 +357,7 @@ class Engine {
         // including holes and tiny islands, without sampling or reprojection.
         for (std::size_t f = 0; f < mesh.face_paint.size(); ++f) {
             if (mesh.face_paint[f] >= palette_size) {
-                for (Index v : mesh.faces[f]) {
+                for (std::size_t v : mesh.faces[f]) {
                     role[v] = locked;
                 }
             }
@@ -365,7 +366,7 @@ class Engine {
         for (std::size_t v = 0; v < role.size(); ++v) {
             // Smooth and already-pinned vertices need no fan traversal.
             if (role[v] == feature_endpoint) {
-                Index adj[2]{}, ids[2]{};
+                std::size_t adj[2]{}, ids[2]{};
                 unsigned count = 0;
                 for (const auto h :
                      topology.vertex(VertexId{v}).outgoing_halfedges()) {
@@ -373,7 +374,7 @@ class Engine {
                         if (count++ == 2) {
                             break; // a junction is locked regardless of angle
                         }
-                        adj[count - 1] = static_cast<Index>(h.to().id.idx);
+                        adj[count - 1] = h.to().id.idx;
                         ids[count - 1] = id;
                     }
                 }
@@ -395,20 +396,20 @@ class Engine {
             }
         }
     }
-    void feature_move(Moves& out, Index keep, Index drop, Index edge,
-                      const Quadric& q) const {
+    void feature_move(Moves& out, std::size_t keep, std::size_t drop,
+                      std::size_t edge, const Quadric& q) const {
         if (role[drop] != chain) {
             return;
         }
         EdgeId leg;
-        Index leg_feature = 0, other = nil;
+        std::size_t leg_feature = 0, other = nil;
         for (const auto h :
              topology.vertex(VertexId{drop}).outgoing_halfedges()) {
             const auto e = h.edge().id;
             if (const auto id = topology.edge_prop(e); id && id != edge) {
                 leg = e;
                 leg_feature = id;
-                other = static_cast<Index>(h.to().id.idx);
+                other = h.to().id.idx;
                 break;
             }
         }
@@ -427,8 +428,7 @@ class Engine {
     }
     void proposals(HalfedgeId h, Moves& out, bool score_only) const {
         const auto [a_id, b_id] = topology.he_vertices(h);
-        Index u = static_cast<Index>(a_id.idx),
-              v = static_cast<Index>(b_id.idx);
+        std::size_t u = a_id.idx, v = b_id.idx;
         if (u > v) {
             std::swap(u, v); // repeatable tie-break and smooth survivor
         }
@@ -498,7 +498,7 @@ class Engine {
             return topology.he_twin(topology.he_prev(out));
         };
         auto out = h;
-        unsigned degree_u = 0, degree_v = 0;
+        std::size_t degree_u = 0, degree_v = 0;
         do {
             link_marks[topology.he_to(out).idx] = link_epoch;
             ++degree_u;
@@ -520,7 +520,7 @@ class Engine {
                topology.v_is_boundary(topology.he_from(h)) ||
                topology.v_is_boundary(topology.he_to(h));
     }
-    bool geometry_ok(Index v, Vec3 p, FaceId f0, FaceId f1) const {
+    bool geometry_ok(std::size_t v, Vec3 p, FaceId f0, FaceId f1) const {
         if (same(p, pos[v])) {
             return true;
         }
@@ -542,7 +542,7 @@ class Engine {
     }
     void contract(HalfedgeId h, const Move& m, Vec3 world) {
         const VertexId keep{m.keep}, drop{m.drop};
-        Index leg_feature = 0;
+        std::size_t leg_feature = 0;
         VertexId other;
         if (m.leg.valid()) {
             leg_feature = topology.edge_prop(m.leg);
@@ -566,7 +566,7 @@ class Engine {
         }
         ++stats.collapses;
     }
-    Index try_collapse(HalfedgeId h) {
+    std::size_t try_collapse(HalfedgeId h) {
         const auto k = face_twin(h);
         Moves moves;
         // Check actual placements against the current one-ring, regardless
@@ -629,9 +629,9 @@ class Engine {
     void decimate_edges(std::size_t target) {
         ++stats.passes;
         EdgeQueue queue(topology.n_edges_capacity());
-        std::vector<Index> changed(topology.n_vertices_capacity());
+        std::vector<std::size_t> changed(topology.n_vertices_capacity());
         std::vector<unsigned char> retry(changed.size());
-        const auto epoch = [&] { return static_cast<Index>(stats.collapses); };
+        const auto epoch = [&] { return stats.collapses; };
         const auto block = [&](EdgeId e, VertexId a, VertexId b) {
             queue.block(e);
             retry[a.idx] = retry[b.idx] = 1;
@@ -746,9 +746,9 @@ class Engine {
         }
     }
     void compact(std::vector<FeatureEdge>* output_features,
-                 std::vector<Index>* survivors) {
-        std::vector<Index> remap(topology.n_vertices_capacity());
-        Index n = 0;
+                 std::vector<std::size_t>* survivors) {
+        std::vector<std::size_t> remap(topology.n_vertices_capacity());
+        std::size_t n = 0;
         if (survivors) {
             survivors->clear();
             survivors->reserve(topology.n_vertices());
@@ -756,7 +756,7 @@ class Engine {
         for (const auto vertex : topology.vertices()) {
             const auto v = vertex.id.idx;
             if (survivors) {
-                survivors->push_back(static_cast<Index>(v));
+                survivors->push_back(v);
             }
             mesh.vertices[n] = mesh.vertices[v];
             remap[v] = n++;
@@ -799,7 +799,7 @@ class Engine {
 public:
     Engine(Mesh& m, const Options& o) : mesh(m), opt(o) {}
     Stats run(std::size_t target, std::vector<FeatureEdge>* output_features,
-              std::vector<Index>* survivors = nullptr) {
+              std::vector<std::size_t>* survivors = nullptr) {
         check_options();
         stats.input_faces = mesh.faces.size();
         normal_cos = cos_deg(opt.max_normal_change_deg);
@@ -829,7 +829,7 @@ Stats simplify(Mesh& mesh, std::size_t target_faces, const Options& options,
 }
 Stats detail::simplify_with_survivors(Mesh& mesh, std::size_t target,
                                       const Options& opt,
-                                      std::vector<Index>& survivors) {
+                                      std::vector<std::size_t>& survivors) {
     return Engine(mesh, opt).run(target, nullptr, &survivors);
 }
 } // namespace fm

@@ -1,6 +1,6 @@
 # 保特征的三角网格简化器
 
-用于**静态几何 LOD**：在普通曲面上用面积加权 QEM 选择折叠；把开放边界、锐边和用户指定的棱线视为不可随意穿越的折线图。平直棱线可以大幅删点，弯曲棱线受偏差预算约束，角点、分叉点和指定锚点保留原坐标。支持几何 OBJ 和 Facet Studio（painter）V1 涂色工程。内部拓扑使用 `gpf::ManifoldMesh`（`gpf/manifold_mesh.hpp`），公开的 `fm::Mesh` 输入输出不变。
+用于**静态几何 LOD**：在普通曲面上用面积加权 QEM 选择折叠；把开放边界、锐边和用户指定的棱线视为不可随意穿越的折线图。平直棱线可以大幅删点，弯曲棱线受偏差预算约束，角点、分叉点和指定锚点保留原坐标。支持几何 OBJ 和 Facet Studio（painter）V1 涂色工程。内部拓扑使用 `gpf::ManifoldMesh`（`gpf/manifold_mesh.hpp`），公开 API 使用 `fm::Mesh` 输入输出。
 
 [同机对照](docs/validation.md#分桶优先队列)中，闭合模型从 **2,063,860 面减至 515,966 面**，分桶优先队列将简化耗时从 2.173 秒降至 1.424 秒，峰值内存基本不变。折叠顺序有所变化，双向采样的整体曲面误差接近旧版。
 
@@ -103,14 +103,14 @@ cmake --build build --target format
 
 ## 接入自己的 C++ 工程
 
-链接 CMake target `feature_mesh`，包含 [`feature_mesh.hpp`](include/feature_mesh.hpp)。可直接传入顶点和三角形数组，无需经 OBJ 中转。
+链接 CMake target `feature_mesh`，包含 [`feature_mesh.hpp`](include/feature_mesh.hpp)。可直接传入顶点和三角形数组，无需经 OBJ 中转。索引直接使用 `std::size_t`；从固定宽度索引的旧版升级时，须重新编译调用方及库。
 
 ```cpp
 #include "feature_mesh.hpp"
 
 fm::Stats make_lod(fm::Mesh& mesh, std::size_t wanted_faces,
-                   const std::vector<std::array<fm::Index, 2>>& cad_edges,
-                   const std::vector<fm::Index>& anchors,
+                   const std::vector<std::array<std::size_t, 2>>& cad_edges,
+                   const std::vector<std::size_t>& anchors,
                    std::vector<fm::FeatureEdge>& lod_features) {
     fm::Options opt;
     opt.sharp_angle_deg = 40.0;
@@ -130,4 +130,4 @@ fm::Stats make_lod(fm::Mesh& mesh, std::size_t wanted_faces,
 - OBJ 使用 `v x y z`、三角形 `f`；支持负索引及 `v/vt/vn`、`v//vn` 引用。只读几何索引，忽略材质、法线、UV 和分组；不支持多边形自动三角化、带额外颜色/齐次分量的 `v` 行。输出只有 `v`、`f`。
 - 对 `.facet.json` 另保留上述逐面涂色。除此之外保护的是**检测或指定的几何特征图**，不是所有细微纹理、所有二面角的数值或动画形变。能约束原特征折线到输出折线的偏差；**不能**将其当作全曲面 Hausdorff 误差或体积保证。
 - 检查局部拓扑、退化和翻面；不做远处三角形间的全局自交/碰撞检测。需要无自交、UV 接缝、蒙皮或图像空间外观保证的资产，需另加相应约束与验证。
-- 这是 CPU 单线程、全内存实现，非流式/非 GPU 算法。使用 32 位索引（`3 × 面数 < UINT32_MAX`），百万级实际瓶颈是内存和局部价数。
+- 这是 CPU 单线程、全内存实现，非流式/非 GPU 算法。索引容量随平台，百万级实际瓶颈是内存和局部价数，见[索引宽度实测](docs/validation.md#原生宽度索引)。

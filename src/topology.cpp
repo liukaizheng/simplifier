@@ -11,12 +11,12 @@ struct Range {
 // A mate must have opposite winding and a path through already paired faces at
 // at least one endpoint. Never use angle/position to break a tie between
 // sheets.
-bool pair_unique(const Mesh& m, Sets& fans, std::vector<Index>& loose,
+bool pair_unique(const Mesh& m, Sets& fans, std::vector<std::size_t>& loose,
                  const std::vector<Range>& groups) {
-    auto partner = [&](Index h, Range g) {
-        Index match = nil;
+    auto partner = [&](std::size_t h, Range g) {
+        std::size_t match = nil;
         for (auto i = g.start; i < g.end; ++i) {
-            Index k = loose[i];
+            std::size_t k = loose[i];
             if (k == nil || to(m, k) != from(m, h)) {
                 continue;
             }
@@ -36,11 +36,11 @@ bool pair_unique(const Mesh& m, Sets& fans, std::vector<Index>& loose,
         auto previous = remaining;
         for (auto g : groups) {
             for (auto i = g.start; i < g.end; ++i) {
-                Index h = loose[i];
+                std::size_t h = loose[i];
                 if (h == nil) {
                     continue;
                 }
-                Index k = partner(h, g);
+                std::size_t k = partner(h, g);
                 if (k == nil || partner(k, g) != h) {
                     continue;
                 }
@@ -62,7 +62,7 @@ bool pair_unique(const Mesh& m, Sets& fans, std::vector<Index>& loose,
     return remaining == 0;
 }
 
-bool subdivide_side(Mesh& m, Index f, const Frame& frame) {
+bool subdivide_side(Mesh& m, std::size_t f, const Frame& frame) {
     // A reversed duplicate remaining after fan splitting is a two-sided sheet.
     // Give ONE side an interior vertex; removing either side loses its
     // orientation.
@@ -97,7 +97,7 @@ bool subdivide_side(Mesh& m, Index f, const Frame& frame) {
         throw std::length_error(
             "topology preprocessing exceeds face index capacity");
     }
-    Index k = append_vertex(m, p);
+    std::size_t k = append_vertex(m, p);
     m.faces[f] = {t[0], t[1], k};
     m.faces.push_back({t[1], t[2], k});
     m.faces.push_back({t[2], t[0], k});
@@ -121,7 +121,7 @@ std::string manifold_copy(const Mesh& src, Mesh& dst, Report& report) {
     std::size_t rims = 0;
     {
         Edges edges(src);
-        std::vector<Index> loose;
+        std::vector<std::size_t> loose;
         std::vector<Range> groups;
         bool unbalanced = false, large_group = false;
         edges.groups([&](const Side* sides, std::size_t n) {
@@ -129,7 +129,7 @@ std::string manifold_copy(const Mesh& src, Mesh& dst, Report& report) {
                 ++rims;
                 return;
             }
-            Index h = sides[0].h, k = sides[1].h;
+            std::size_t h = sides[0].h, k = sides[1].h;
             if (n == 2) {
                 if (tip(src, h) == tip(src, k)) {
                     ++report.duplicate_adjacencies;
@@ -170,11 +170,11 @@ std::string manifold_copy(const Mesh& src, Mesh& dst, Report& report) {
     }
     dst = src;
     {
-        std::vector<Index> id(H, nil);
+        std::vector<std::size_t> id(H, nil);
         std::vector<unsigned char> used(src.vertices.size(), 0);
-        for (Index h = 0; h < H; ++h) {
-            Index v = from(src, h);
-            Index& out = id[fans.root(h)];
+        for (std::size_t h = 0; h < H; ++h) {
+            std::size_t v = from(src, h);
+            std::size_t& out = id[fans.root(h)];
             if (out == nil) {
                 out = used[v] ? append_vertex(dst, src.vertices[v]) : v;
                 used[v] = 1;
@@ -196,12 +196,12 @@ std::string manifold_copy(const Mesh& src, Mesh& dst, Report& report) {
                 valid = false;
                 return;
             }
-            Index h = sides[0].h, k = sides[1].h;
+            std::size_t h = sides[0].h, k = sides[1].h;
             if (from(dst, h) == from(dst, k)) {
                 valid = false;
             }
             if (tip(dst, h) == tip(dst, k)) {
-                Index f = std::max(h / 3, k / 3);
+                std::size_t f = std::max(h / 3, k / 3);
                 if (!src.face_paint.empty() &&
                     src.face_paint[f] >= palette_size) {
                     f = std::min(h / 3, k / 3);
@@ -224,7 +224,7 @@ std::string manifold_copy(const Mesh& src, Mesh& dst, Report& report) {
     std::size_t copies = dst.vertices.size() - src.vertices.size(), divided = 0;
     if (std::find(divide.begin(), divide.end(), 1) != divide.end()) {
         Frame frame(dst);
-        for (Index f = 0; f < divide.size(); ++f) {
+        for (std::size_t f = 0; f < divide.size(); ++f) {
             if (divide[f]) {
                 if (!subdivide_side(dst, f, frame)) {
                     return "duplicate face cannot be subdivided at this "
