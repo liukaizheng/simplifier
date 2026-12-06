@@ -1,13 +1,61 @@
 # 验证与实测
 
+## 分桶优先队列
+
+与上一版分轮排序 `aed661a` 比较。两版使用同一个 `ManifoldMesh`，闭合模型和带锐脊的开放网格与下节相同，均保留约 25% 面数。Apple M4、AppleClang 21，单线程 Release；先预热，再交替顺序跑五次，取中位数。简化耗时含拓扑构造和输出压紧，不含 OBJ I/O 或造网格。
+
+| 输入 | 输出面数 | 分轮排序 | 分桶队列 | 耗时下降 | 峰值 RSS：分轮 → 分桶 |
+|---|---:|---:|---:|---:|---:|
+| 闭合模型（2,063,860 面） | 515,966 | 2.173 s | 1.424 s | 34.5% | 571.77 → 571.80 MiB |
+| 开放网格（2,097,152 面） | 524,288 | 0.567 s | 0.403 s | 29.0% | 578.98 → 578.98 MiB |
+
+同一轮实验中，直接用 `std::priority_queue` 做惰性重评分的原型分别用了 2.461 s 和 1.415 s，故通用路径采用分桶队列。以上实测不保证在任意输入上都更快。
+
+闭合输出均通过严格模式回读。固定相机与光照的三视角对照未见明显的轮廓或细节差异。两版对原模型双向各采样 50,000 点，距离以原包围盒最长边归一化：
+
+| 方向 | RMS：分轮 → 分桶 | 采样最大距离：分轮 → 分桶 |
+|---|---:|---:|
+| 原网格 → 简化网格 | 1.571e-5 → 1.606e-5 | 5.647e-4 → 9.154e-4 |
+| 简化网格 → 原网格 | 1.554e-5 → 1.600e-5 | 5.410e-4 → 5.848e-4 |
+
+整体误差相近，但局部最大偏差并非处处更小；这不是连续曲面误差上界。开放网格在顶点和面心的最大采样竖向残差从 `1.79903e-6` 到 `1.79801e-6`。本次原始日志和渲染对照（上旧下新）保存在 `build/decimate-queue.9cMOnb/results/`。
+
+复现（macOS，Bash，从项目根目录执行；需要下节的闭合输入）：
+
+```sh
+work=build/decimate-queue-repro
+mkdir -p "$work/old-src"
+git archive aed661a | tar -x -C "$work/old-src"
+cmake -S "$work/old-src" -B "$work/old" -DCMAKE_BUILD_TYPE=Release \
+    -DFM_GPF_MESH_SOURCE_DIR="$PWD/../mesh"
+cmake -S . -B "$work/new" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$work/old" --parallel
+cmake --build "$work/new" --parallel
+input=build/398259-creases-ridge25-bandfit.obj
+for i in 0 1 2 3 4 5; do
+    order="old new"
+    if (( i % 2 )); then order="new old"; fi
+    for mode in $order; do
+        /usr/bin/time -l "$work/$mode/mesh_simplify" "$input" \
+            "$work/$mode.obj" --topology strict --faces 515966 > "$work/closed-$mode-$i.log" 2>&1
+        "$work/$mode/grid_bench" 1024 0.25 > "$work/open-$mode-$i.log"
+    done
+done
+for mode in old new; do
+    "$work/new/surface_error" "$input" "$work/$mode.obj" 50000
+done
+```
+
 ## 1. ManifoldMesh 替换前后
+
+以下为调度改用优先队列之前的历史对照。
 
 - **闭合模型**：`build/398259-creases-ridge25-bandfit.obj`（2,063,860 面），以默认保护参数运行 `--topology strict --faces 515966`。`--ratio 0.25` 算出的目标为 515,965；闭合网格每次折叠删除两个面，不能在不超删的前提下达到奇数目标。
 - **开放网格**：`grid_bench 1024 0.25`（2,097,152 面），含规则开放边界和一条锐脊，见第 2 节的解析曲面。
 
 Apple M4、16 GiB、AppleClang 21，单线程 Release。三版各预热一次，再轮换顺序测量五次，取中位数。简化耗时含建拓扑、校验和输出压紧，不含文件 I/O 或造网格。峰值 RSS 是 macOS `/usr/bin/time -l` 报告的整进程数据。
 
-| 输入 | 指标 | 旧半边数组 `ffc7188` | `ManifoldMesh` 专用三角建网（此前） | `ManifoldMesh::new_in()`（当前） |
+| 输入 | 指标 | 旧半边数组 `ffc7188` | `ManifoldMesh` 专用三角建网（此前） | `ManifoldMesh::new_in()`（`aed661a`） |
 |---|---|---:|---:|---:|
 | 闭合模型 | 简化耗时 | 2.630 s | 2.150 s | 2.193 s |
 | 闭合模型 | 端到端耗时（含 OBJ I/O） | 2.93 s | 2.45 s | 2.49 s |
@@ -15,7 +63,7 @@ Apple M4、16 GiB、AppleClang 21，单线程 Release。三版各预热一次，
 | 开放网格 | 简化耗时 | 1.203 s | 0.568 s | 0.589 s |
 | 开放网格 | 峰值 RSS | 358.0 MiB | 449.3 MiB | 579.0 MiB |
 
-当前统一使用 `ManifoldMesh::new_in()` 分桶建网，拓扑索引仍为 `std::size_t`。简化器检查重复面和顶点面扇，通过 link condition 后调用通用折叠接口原地重接半边。相对旧半边数组，两组简化耗时分别下降 16.6% 和 51.0%。相对此前的专用建网，两组简化耗时中位数分别增加 2.0% 和 3.7%，峰值 RSS 分别多约 120 MiB 和 130 MiB。以上结果不能外推到所有网格或平台。
+最后一列统一使用 `ManifoldMesh::new_in()` 分桶建网，拓扑索引仍为 `std::size_t`。简化器检查重复面和顶点面扇，通过 link condition 后调用通用折叠接口原地重接半边。相对旧半边数组，两组简化耗时分别下降 16.6% 和 51.0%。相对此前的专用建网，两组简化耗时中位数分别增加 2.0% 和 3.7%，峰值 RSS 分别多约 120 MiB 和 130 MiB。以上结果不能外推到所有网格或平台。
 
 闭合模型均输出 **515,966 面**（流形），折叠 773,947 次、7 轮；输入锐边 13,395 条、锁定顶点 3,321 个，`max_chain_bound_rel` 为 `0.000679674`。每次对照均用 `cmp` 验证 OBJ **逐字节相同**。开放网格均输出 **524,288 面**，折叠 787,936 次、7 轮；用同一造网格代码导出的 OBJ 亦通过 `cmp`。两组输出均通过严格模式回读。
 
@@ -26,13 +74,15 @@ Apple M4、16 GiB、AppleClang 21，单线程 Release。三版各预热一次，
 | 原网格 → 简化网格 | 1.57056e-5 | 5.64726e-4 |
 | 简化网格 → 原网格 | 1.55364e-5 | 5.41012e-4 |
 
-本轮日志与输出在 `build/decimate-new-in/`，其 `before/` 下保留了删除专用入口前的 Release 二进制。以下复现旧半边数组与当前 `ManifoldMesh` 的对照（macOS，Bash，从项目根目录执行；同级 `mesh` 使用更新后的源码）：
+本轮日志与输出在 `build/decimate-new-in/`，其 `before/` 下保留了删除专用入口前的 Release 二进制。以下复现旧半边数组与 `aed661a` 的对照（macOS，Bash，从项目根目录执行；同级 `mesh` 使用更新后的源码）：
 
 ```sh
-mkdir -p build/decimate-baseline-src
+mkdir -p build/decimate-baseline-src build/decimate-manifold-src
 git archive ffc7188 | tar -x -C build/decimate-baseline-src
+git archive aed661a | tar -x -C build/decimate-manifold-src
 cmake -S build/decimate-baseline-src -B build/decimate-repro-baseline -DCMAKE_BUILD_TYPE=Release
-cmake -S . -B build/decimate-repro-manifold -DCMAKE_BUILD_TYPE=Release
+cmake -S build/decimate-manifold-src -B build/decimate-repro-manifold -DCMAKE_BUILD_TYPE=Release \
+    -DFM_GPF_MESH_SOURCE_DIR="$PWD/../mesh"
 cmake --build build/decimate-repro-baseline --parallel
 cmake --build build/decimate-repro-manifold --parallel
 input=build/398259-creases-ridge25-bandfit.obj
@@ -108,11 +158,11 @@ data {if ($1!=3) exit 1; print "f",$2+1,$3+1,$4+1}' > build/bunny.obj
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Release 和 Debug ASan/UBSan 均通过：简化器 6/6，`gpf` 网格库 60/60。回归覆盖通用分桶建网、非法边入射、折叠后面角顺序和属性、连续边界折叠后的顶点锚点，以及连通性错误与零面积面同时存在时的诊断顺序。内置 CLI 对四个非理想原始 OBJ 的独立测试见[自动拓扑处理实测](topology.md#从原始文件验证)。`mesh_invariants` 用独立的输出面表检查重复面、边入射与绕序、顶点 link 连通性、Euler 示性数、连通分量和边界环数，而不是仅验证“程序跑完了”。其中包括：
+本版简化器的 Release 和 Debug ASan/UBSan 均通过 6/6。回归覆盖通用分桶建网、非法边入射、折叠后面角顺序和属性、连续边界折叠后的顶点锚点，以及连通性错误与零面积面同时存在时的诊断顺序。内置 CLI 对四个非理想原始 OBJ 的独立测试见[自动拓扑处理实测](topology.md#从原始文件验证)。`mesh_invariants` 用独立的输出面表检查重复面、边入射与绕序、顶点 link 连通性、Euler 示性数、连通分量和边界环数，而不是仅验证“程序跑完了”。其中包括：
 
 - 折纸状开放网格：整条锐脊仍连续、两侧仍有显著法线夹角，端点与角点位置精确不变。
 - 细分立方体可还原为 8 点 12 面；未细分的锐边立方体要求 6 面时保留 12 面。关闭锐边检测的四面体壳仍因拓扑条件不能缩塌。
-- 闭合球面指定奇数目标 101，停在 102，不向下超删；验证无边界、朝外绕序及径向偏差。极小四面体提供一批最便宜但不可折叠的边，验证拒绝该批后仍能继续简化同一输入中较贵的开放片。
+- 闭合球面指定奇数目标 101，停在 102，不向下超删；验证无边界、朝外绕序及径向偏差。极小四面体提供最便宜但不可折叠的边，验证拒绝后仍能继续简化同一输入中较贵的开放片。另有一环变化后重新尝试被拒边，以及只剩一个面预算时沿开放边界折叠的回归。
 - 弯曲圆环边界：容差为零时保持原多段线；放宽后检查两个环、边界标签与累计偏差的迁移。每个原始边界点须落在同一环某条保留边的偏差界内。
 - 平面上手工标记的折线与锚点；核查输出特征标签、新顶点索引与几何跨度。两个独立分量，以及远离原点的世界坐标。
 - 拒绝非流形边、断开的面扇、重复面、绕序冲突、退化/越界面、非有限坐标与非法选项。

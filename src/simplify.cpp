@@ -7,8 +7,12 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <gpf/manifold_mesh.hpp>
 #include <limits>
+#include <memory>
+#include <queue>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -31,17 +35,82 @@ struct Feature {
     double bound;
     bool boundary;
 }; // original polyline -> current segment bound
-struct Candidate {
-    // Keep the full double score without padding each compact corner ID
-    // to double alignment. Compare decoded scores, not their bytes.
-    std::array<std::byte, sizeof(double)> score;
-    Index corner;
-    Candidate(double cost, Index c)
-        : score(std::bit_cast<decltype(score)>(cost)), corner(c) {}
-    bool operator<(const Candidate& other) const {
-        const auto a = std::bit_cast<double>(score);
-        const auto b = std::bit_cast<double>(other.score);
-        return a != b ? a < b : corner < other.corner;
+// Use the exponent and four high fraction bits of a nonnegative score.
+// A normal-value bin spans at most 6.25% in relative QEM cost. Nonempty
+// bins are indexed by bitsets, and ties use FIFO. This avoids sifting
+// through millions of edge records for every pop or reschedule.
+class EdgeQueue {
+    static_assert(std::numeric_limits<double>::is_iec559 &&
+                  sizeof(double) == sizeof(std::uint64_t));
+    static constexpr unsigned bin_count = 1u << 15;
+    static constexpr Index rejected = nil - 1;
+    struct Bin {
+        Index head, tail;
+    };
+    struct Entry {
+        Index next = nil;
+        Index scored_at = nil; // queued epoch, rejected, or nil (not queued)
+    };
+    // Contents of a bin are read only while the corresponding bit is set.
+    std::unique_ptr<Bin[]> bins =
+        std::make_unique_for_overwrite<Bin[]>(bin_count);
+    std::array<std::uint64_t, bin_count / 64> occupied{};
+    std::array<std::uint64_t, bin_count / 4096> groups{};
+    unsigned active = 0;
+    std::vector<Entry> entries;
+
+public:
+    struct Item {
+        EdgeId edge;
+        Index scored_at;
+        unsigned bin;
+    };
+    explicit EdgeQueue(std::size_t edges) : entries(edges) {}
+    static unsigned key(double cost) {
+        return static_cast<unsigned>(std::bit_cast<std::uint64_t>(cost) >> 48);
+    }
+    bool queued(EdgeId e) const { return entries[e.idx].scored_at < rejected; }
+    bool blocked(EdgeId e) const { return entries[e.idx].scored_at == rejected; }
+    void block(EdgeId e) { entries[e.idx].scored_at = rejected; }
+    void discard(EdgeId e) { entries[e.idx].scored_at = nil; }
+    bool empty() const { return active == 0; }
+    void push(EdgeId e, unsigned bin, Index epoch) {
+        assert(!queued(e) && epoch < rejected && bin < bin_count);
+        const auto edge = static_cast<Index>(e.idx);
+        entries[edge] = {nil, epoch};
+        auto& list = bins[bin];
+        const auto w = bin / 64, g = w / 64;
+        const auto bit = std::uint64_t{1} << (bin % 64);
+        if (occupied[w] & bit) {
+            entries[list.tail].next = edge;
+        } else {
+            list.head = edge;
+            occupied[w] |= bit;
+            groups[g] |= std::uint64_t{1} << (w % 64);
+            active |= 1u << g;
+        }
+        list.tail = edge;
+    }
+    Item pop() {
+        assert(!empty());
+        const auto g = std::countr_zero(active);
+        const auto w = 64u * g + std::countr_zero(groups[g]);
+        const auto bin = 64u * w + std::countr_zero(occupied[w]);
+        auto& list = bins[bin];
+        const EdgeId edge{list.head};
+        const auto entry = entries[edge.idx];
+        list.head = entry.next;
+        if (list.head == nil) {
+            occupied[w] &= ~(std::uint64_t{1} << (bin % 64));
+            if (occupied[w] == 0) {
+                groups[g] &= ~(std::uint64_t{1} << (w % 64));
+                if (groups[g] == 0) {
+                    active &= ~(1u << g);
+                }
+            }
+        }
+        discard(edge);
+        return {edge, entry.scored_at, bin};
     }
 };
 struct Move {
@@ -59,7 +128,6 @@ struct Moves {
         items[count++] = {p, cost, keep, drop, leg, bound};
     }
 };
-enum class ProposalMode { score_only, all_moves };
 enum Role : unsigned char { smooth, feature_endpoint, chain, locked };
 
 class Engine {
@@ -75,7 +143,6 @@ class Engine {
     std::vector<Vec3> pos;
     std::vector<Quadric> quad;
     std::vector<Role> role;
-    std::vector<unsigned char> busy;
     std::vector<Index> link_marks;
     Index link_epoch = 0;
 
@@ -92,10 +159,10 @@ class Engine {
     template <class Fn> void for_each_edge_corner(Fn fn) const {
         for (const auto f : topology.faces()) {
             auto h = topology.f_halfedge(f.id);
-            for (Index c = 0; c < 3; ++c, h = topology.he_next(h)) {
+            for (int c = 0; c < 3; ++c, h = topology.he_next(h)) {
                 const auto other = topology.he_face(topology.he_twin(h));
                 if (!other.valid() || f.id < other) {
-                    fn(h, static_cast<Index>(3 * f.id.idx + c));
+                    fn(h);
                 }
             }
         }
@@ -122,7 +189,7 @@ class Engine {
             mesh.face_sources.size() != mesh.faces.size()) {
             invalid("face_sources must have one entry per face");
         }
-        // The candidate tie-break encodes the original face and corner.
+        // Queue links use compact EdgeIds (at most three edges per face).
         if (mesh.faces.size() > nil / 3 || mesh.vertices.size() >= nil) {
             invalid("mesh exceeds 32-bit index capacity");
         }
@@ -358,7 +425,7 @@ class Engine {
             out.add(pos[keep], q.cost(pos[keep]), keep, drop, leg, bound);
         }
     }
-    void proposals(HalfedgeId h, Moves& out, ProposalMode mode) const {
+    void proposals(HalfedgeId h, Moves& out, bool score_only) const {
         const auto [a_id, b_id] = topology.he_vertices(h);
         Index u = static_cast<Index>(a_id.idx),
               v = static_cast<Index>(b_id.idx);
@@ -391,13 +458,13 @@ class Engine {
             Vec3 a = pos[u], b = pos[v], mid = (a + b) * 0.5, x;
             if (q.minimizer(x) && norm2(x - mid) <= norm2(a - b)) {
                 out.add(x, q.cost(x), u, v);
-                if (mode == ProposalMode::score_only) {
+                if (score_only) {
                     return; // the free minimum suffices to rank this edge
                 }
             }
             const auto [s, solved] = q.segment_min(a, b);
             out.add(s, q.cost(s), u, v);
-            if (mode == ProposalMode::score_only && solved) {
+            if (score_only && solved) {
                 return; // the segment minimum includes both endpoints
             }
             if (!same(s, a)) {
@@ -497,16 +564,16 @@ class Engine {
             stats.max_feature_bound =
                 std::max(stats.max_feature_bound, m.bound);
         }
-        busy[m.keep] = busy[m.drop] = 1;
         ++stats.collapses;
     }
-    bool try_collapse(HalfedgeId h) {
+    Index try_collapse(HalfedgeId h) {
         const auto k = face_twin(h);
         Moves moves;
-        // Feature neighbors may have changed earlier in this pass.
-        proposals(h, moves, ProposalMode::all_moves);
+        // Check actual placements against the current one-ring, regardless
+        // of the score used to place this edge in the queue.
+        proposals(h, moves, /*score_only=*/false);
         if (!moves.count || !link_ok(h, k)) {
-            return false;
+            return nil;
         }
         const auto f0 = topology.he_face(h);
         const auto f1 = k.valid() ? topology.he_face(k) : FaceId{};
@@ -538,82 +605,144 @@ class Engine {
             if (geometry_ok(m.keep, m.p, f0, f1) &&
                 geometry_ok(m.drop, m.p, f0, f1)) {
                 contract(h, m, world);
-                return true;
+                return m.keep;
             }
         }
-        return false;
+        return nil;
+    }
+    HalfedgeId real_halfedge(EdgeId e) const {
+        const auto h = topology.e_halfedge(e);
+        return topology.he_is_boundary(h) ? topology.he_twin(h) : h;
+    }
+    double score(HalfedgeId h) const {
+        Moves m;
+        proposals(h, m, /*score_only=*/true);
+        if (!m.count) {
+            return std::numeric_limits<double>::infinity();
+        }
+        double cost = m.items[0].cost;
+        for (int i = 1; i < m.count; ++i) {
+            cost = std::min(cost, m.items[i].cost);
+        }
+        return cost;
+    }
+    void decimate_edges(std::size_t target) {
+        ++stats.passes;
+        EdgeQueue queue(topology.n_edges_capacity());
+        std::vector<Index> changed(topology.n_vertices_capacity());
+        std::vector<unsigned char> retry(changed.size());
+        const auto epoch = [&] { return static_cast<Index>(stats.collapses); };
+        const auto block = [&](EdgeId e, VertexId a, VertexId b) {
+            queue.block(e);
+            retry[a.idx] = retry[b.idx] = 1;
+        };
+        const auto no_score = [&](EdgeId e, VertexId a, VertexId b) {
+            // A feature move with no admissible placement can become
+            // available if a neighboring feature segment is replaced.
+            if (topology.edge_prop(e) &&
+                (role[a.idx] == chain || role[b.idx] == chain)) {
+                block(e, a, b);
+            } else {
+                queue.discard(e);
+            }
+        };
+        const auto offer = [&](EdgeId e) {
+            const auto h = real_halfedge(e);
+            if (const auto cost = score(h); std::isfinite(cost)) {
+                queue.push(e, EdgeQueue::key(cost), epoch());
+            } else {
+                const auto [a, b] = topology.he_vertices(h);
+                no_score(e, a, b);
+            }
+        };
+        for (const auto e : topology.edges()) {
+            offer(e.id);
+        }
+        while (!queue.empty() && topology.n_faces() - target > 1) {
+            const auto [e, scored_at, bin] = queue.pop();
+            if (topology.edge_is_deleted(e)) {
+                continue;
+            }
+            const auto h = real_halfedge(e);
+            const auto [a, b] = topology.he_vertices(h);
+            if (std::max(changed[a.idx], changed[b.idx]) > scored_at) {
+                const auto cost = score(h);
+                if (!std::isfinite(cost)) {
+                    no_score(e, a, b);
+                    continue;
+                }
+                // Only delay a candidate when its refreshed bin is worse.
+                // Unpopped stale scores can underestimate or overestimate;
+                // queue order is approximate, not an exact QEM minimum.
+                if (const auto rank = EdgeQueue::key(cost); rank > bin) {
+                    queue.push(e, rank, epoch());
+                    continue;
+                }
+            }
+            const bool feature = topology.edge_prop(e) != 0;
+            const auto keep = try_collapse(h);
+            if (keep == nil) {
+                block(e, a, b);
+                continue;
+            }
+            changed[keep] = epoch();
+            retry[keep] = 0;
+            for (const auto out :
+                 topology.vertex(VertexId{keep}).outgoing_halfedges()) {
+                const auto neighbor = out.to();
+                if (feature && role[neighbor.id.idx] != smooth) {
+                    // Includes the other end of a transferred feature leg.
+                    changed[neighbor.id.idx] = epoch();
+                }
+                // Adjacent faces can change even for candidates that do not
+                // touch keep. Revive blocked edges at each affected vertex.
+                if (retry[neighbor.id.idx]) {
+                    retry[neighbor.id.idx] = 0;
+                    for (const auto side : neighbor.outgoing_halfedges()) {
+                        const auto adjacent = side.edge().id;
+                        if (queue.blocked(adjacent) && side.to().id.idx != keep) {
+                            offer(adjacent);
+                        }
+                    }
+                }
+                const auto edge = out.edge().id;
+                if (!queue.queued(edge)) {
+                    offer(edge);
+                }
+            }
+        }
+    }
+    void decimate_last_face() {
+        // With only one face left to remove, interior edges cannot help.
+        // Each live boundary vertex anchors exactly one exterior halfedge.
+        ++stats.passes;
+        using RimCandidate = std::pair<double, std::size_t>;
+        std::vector<RimCandidate> rim;
+        for (const auto v : topology.vertices()) {
+            const auto exterior = topology.v_halfedge(v.id);
+            if (topology.he_is_boundary(exterior)) {
+                const auto h = topology.he_twin(exterior);
+                if (const auto cost = score(h); std::isfinite(cost)) {
+                    rim.emplace_back(cost, h.idx);
+                }
+            }
+        }
+        std::priority_queue queue(std::greater<RimCandidate>{}, std::move(rim));
+        while (!queue.empty()) {
+            const HalfedgeId h{queue.top().second};
+            queue.pop();
+            if (try_collapse(h) != nil) {
+                return;
+            }
+        }
     }
     void decimate(std::size_t target) {
-        busy.resize(pos.size());
         link_marks.resize(topology.n_vertices_capacity());
-        std::vector<Candidate> candidates;
-        candidates.reserve(topology.n_edges());
-        while (topology.n_faces() > target) {
-            ++stats.passes;
-            std::fill(busy.begin(), busy.end(), static_cast<unsigned char>(0));
-            candidates.clear();
-            for_each_edge_corner([&](HalfedgeId h, Index corner) {
-                Moves m;
-                proposals(h, m, ProposalMode::score_only);
-                if (!m.count) {
-                    return;
-                }
-                double cost = m.items[0].cost;
-                for (int i = 1; i < m.count; ++i) {
-                    cost = std::min(cost, m.items[i].cost);
-                }
-                candidates.emplace_back(cost, corner);
-            });
-            std::size_t accepted = 0;
-            const auto quota =
-                std::max<std::size_t>(1, topology.n_faces() / 10);
-            auto next = candidates.begin(), sorted_end = next;
-            const auto end = candidates.end();
-            auto batch = 2 * quota;
-            while (next != end) {
-                if (next == sorted_end) {
-                    // Most passes hit the quota before visiting every edge.
-                    // Sort only what we need, in exactly the same order as a
-                    // full sort (including ties). Continue into the tail if
-                    // rejected collapses exhaust the sorted prefix.
-                    const auto remaining = static_cast<std::size_t>(end - next);
-                    sorted_end = next + std::min(batch, remaining);
-                    if (sorted_end != end) {
-                        std::nth_element(next, sorted_end, end);
-                    }
-                    std::sort(next, sorted_end);
-                    batch *= 2;
-                }
-                const auto corner = (next++)->corner;
-                const auto first = topology.f_halfedge(FaceId{corner / 3});
-                if (!first.valid()) {
-                    continue;
-                }
-                // Collapsing a neighbor may replace a physical halfedge.
-                // Resolve its stable face-corner slot against the live face.
-                const auto c = corner % 3;
-                const auto h = c == 0   ? first
-                               : c == 1 ? topology.he_next(first)
-                                        : topology.he_prev(first);
-                // A surviving corner can now touch a different endpoint,
-                // but that endpoint is busy if it was just merged.
-                const auto [u, v] = topology.he_vertices(h);
-                if (busy[u.idx] || busy[v.idx]) {
-                    continue;
-                }
-                std::size_t removed = face_twin(h).valid() ? 2 : 1;
-                if (removed > topology.n_faces() - target) {
-                    continue;
-                }
-                if (try_collapse(h)) {
-                    if (++accepted >= quota || topology.n_faces() == target) {
-                        break;
-                    }
-                }
-            }
-            if (!accepted) {
-                break; // complete scan, fresh costs, no admissible operation
-            }
+        if (topology.n_faces() - target > 1) {
+            decimate_edges(target);
+        }
+        if (topology.n_faces() - target == 1 && stats.boundary_edges) {
+            decimate_last_face();
         }
     }
     void compact(std::vector<FeatureEdge>* output_features,
@@ -635,7 +764,7 @@ class Engine {
         mesh.vertices.resize(n);
         if (output_features) {
             output_features->clear();
-            for_each_edge_corner([&](HalfedgeId h, Index) {
+            for_each_edge_corner([&](HalfedgeId h) {
                 if (const auto id = topology.edge_prop(topology.he_edge(h));
                     id) {
                     const auto [a, b] = topology.he_vertices(h);

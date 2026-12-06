@@ -278,9 +278,9 @@ void solid_cases() {
     check(!s.target_reached && s.locked_vertices == 0 && tet.faces.size() == 4,
           "tetrahedron link edge not protected");
 }
-void rejected_cheapest_batch() {
+void rejected_cheapest_edges() {
     // The tiny tetrahedron offers six cheap but topologically forbidden
-    // edges, filling the initial batch. The sheet must still simplify.
+    // edges. Rejecting them must not stop the search of the sheet.
     auto m = grid(2, false), tet = tetrahedron();
     const auto offset = static_cast<Index>(m.vertices.size());
     for (auto& p : tet.vertices) {
@@ -299,6 +299,39 @@ void rejected_cheapest_batch() {
         check(contains(m, p), "tiny tetrahedron was modified");
     }
     audit(m, 3, 2, 1);
+}
+void retry_after_neighbor_collapse() {
+    auto m = grid(3, false);
+    constexpr std::array heights{-16, 2, -2, -32};
+    Options o;
+    o.sharp_angle_deg = 180;
+    o.max_normal_change_deg = 15;
+    for (Index j = 0; j < 4; ++j) {
+        for (Index i = 0; i < 4; ++i) {
+            const auto v = 4 * j + i;
+            const bool rim = i == 0 || i == 3 || j == 0 || j == 3;
+            if (rim) {
+                o.pinned_vertices.push_back(v);
+            }
+            const double z = rim ? 0.0 : heights[2 * (j - 1) + i - 1] / 64.0;
+            m.vertices[v] = {double(i), double(j), z};
+        }
+    }
+    // One edge fails the normal check, then becomes legal when a neighbor
+    // collapses without changing either endpoint of the rejected edge.
+    const auto s = simplify(m, 12, o);
+    check(s.target_reached && s.output_faces == 12,
+          "a rejected edge was not revived after a one-ring change");
+    audit(m, 1, 1, 1);
+}
+void last_face_on_boundary() {
+    Mesh m = {{{0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {2, 1, 0}, {0, 1, 0}},
+              {{0, 1, 4}, {1, 3, 4}, {1, 2, 3}}};
+    const auto s = simplify(m, 2);
+    check(s.target_reached && s.output_faces == 2 && s.collapses == 1 &&
+              !contains(m, {1, 0, 0}),
+          "one remaining face must be removed at the boundary");
+    audit(m, 1, 1, 1);
 }
 Mesh annulus(Index n) {
     Mesh m;
@@ -489,7 +522,9 @@ int main() {
     try {
         folded_sheet();
         solid_cases();
-        rejected_cheapest_batch();
+        rejected_cheapest_edges();
+        retry_after_neighbor_collapse();
+        last_face_on_boundary();
         curved_boundary();
         user_features();
         invalid_inputs();

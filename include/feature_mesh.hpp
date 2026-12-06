@@ -48,7 +48,8 @@ struct FeatureEdge {
 };
 
 struct Stats {
-    std::size_t input_faces = 0, output_faces = 0, collapses = 0, passes = 0;
+    std::size_t input_faces = 0, output_faces = 0, collapses = 0;
+    std::size_t passes = 0; // queue builds: general and/or boundary-only
     std::size_t boundary_edges = 0, crease_edges = 0,
                 locked_vertices = 0; // input counts
     double max_feature_bound =

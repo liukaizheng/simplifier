@@ -15,4 +15,4 @@
 
 **拓扑依据：** Dey, Edelsbrunner, Guha & Nekhayev, [Topology Preserving Edge Contraction](https://pub.ista.ac.at/~edels/Papers/1999-03-TopologyPreservingContraction.pdf), *Publ. Inst. Math. (Beograd)* 66 (1999), 23–45。link condition 比“共同邻点的数量等于入射面数”更强；四面体壳是后者不足的直接反例。实现针对一致定向的三角二维流形，额外保护边界和标记的 1 维特征子图，不声称支持论文所讨论的一切复形。
 
-**组合方案：** 平面 QEM 是误差排序依据；链点折叠的累计偏差账本、端点选择、硬锁点，以及分轮排序和即时验收，是本项目为上述需求组合的实现策略。并没有把这些规则归于某一篇论文，也不宣称这是一种经同行评审的新算法。
+**组合方案：** 平面 QEM 是误差排序依据；链点折叠的累计偏差账本、端点选择、硬锁点，以及分桶调度和即时验收，是本项目为上述需求组合的实现策略。并没有把这些规则归于某一篇论文，也不宣称这是一种经同行评审的新算法。
