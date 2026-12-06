@@ -1,5 +1,18 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.20)
 project(feature_mesh VERSION 1.0 LANGUAGES CXX)
+
+set(FM_GPF_MESH_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../mesh" CACHE PATH
+    "Source checkout of gpf mesh (empty to use an installed package)")
+if(NOT TARGET gpf::mesh)
+  if(FM_GPF_MESH_SOURCE_DIR AND EXISTS "${FM_GPF_MESH_SOURCE_DIR}/CMakeLists.txt")
+    add_subdirectory("${FM_GPF_MESH_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/gpf-mesh" EXCLUDE_FROM_ALL)
+  else()
+    find_package(gpf CONFIG QUIET)
+    if(NOT TARGET gpf::mesh)
+      message(FATAL_ERROR "gpf::mesh is required; set FM_GPF_MESH_SOURCE_DIR to the mesh checkout or set gpf_DIR to the installed package")
+    endif()
+  endif()
+endif()
 
 # Keep the optional formatting target local to standalone builds.
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
@@ -14,6 +27,7 @@ endif()
 add_library(feature_mesh src/simplify.cpp src/obj.cpp src/facet_paint.cpp src/paint_transfer.cpp)
 target_include_directories(feature_mesh PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(feature_mesh PUBLIC cxx_std_17)
+target_link_libraries(feature_mesh PRIVATE gpf::mesh)
 if(MSVC)
   target_compile_options(feature_mesh PRIVATE /W4 /permissive-)
 else()

@@ -11,7 +11,7 @@
 | I3D 2007 | DeCoro & Tatarchuk, [Real-time Mesh Simplification Using the GPU](https://gfx.cs.princeton.edu/pubs/DeCoro_2007_RMS/index.php) | GPU 上的二次型顶点聚类适合吞吐量优先的任务。空间相近并不等于拓扑相邻，这里不按空间格直接合点，以免把薄壳两侧或邻近独立零件焊在一起。 |
 | Eurographics Symposium on Rendering 2021 | Hasselgren et al., [Appearance-Driven Automatic 3D Model Simplification](https://diglib.eg.org/handle/10.2312/sr20211293) | 用可微渲染从图像差异联合优化几何和着色。它回答的是外观保真问题；仅靠几何 QEM 无法替代这种图像空间目标。 |
 | ACM SIGGRAPH / Eurographics Symposium on Computer Animation 2006 | Huang, Chen & Chuang, [Progressive Deforming Meshes based on Deformation Oriented Decimation and Dynamic Connectivity Updating](https://diglib.eg.org/handle/10.2312/SCA.SCA06.053-062) | 面向动画要度量形变，并考虑跨帧连通性。这里的特征检测、误差和锁点都针对一个静态姿态，不把结果宣传为保蒙皮或保动画。 |
-| High Performance Graphics 2015 | Legrand & Boubekeur, [Morton Integrals for High Speed Geometry Simplification](https://doi.org/10.1145/2790060.2790071) | 该方法沿 Morton 次序累积二次型，以层次自适应方式并行抽取样本。这里选择不同取舍：连续数组控制内存，但每次提交真正的边折叠，检查局部流形与特征约束。没有使用 Morton 积分或 GPU。 |
+| High Performance Graphics 2015 | Legrand & Boubekeur, [Morton Integrals for High Speed Geometry Simplification](https://doi.org/10.1145/2790060.2790071) | 该方法沿 Morton 次序累积二次型，以层次自适应方式并行抽取样本。这里选择不同取舍：每次提交真正的边折叠，检查局部流形与特征约束。没有使用 Morton 积分或 GPU。 |
 
 **拓扑依据：** Dey, Edelsbrunner, Guha & Nekhayev, [Topology Preserving Edge Contraction](https://pub.ista.ac.at/~edels/Papers/1999-03-TopologyPreservingContraction.pdf), *Publ. Inst. Math. (Beograd)* 66 (1999), 23–45。link condition 比“共同邻点的数量等于入射面数”更强；四面体壳是后者不足的直接反例。实现针对一致定向的三角二维流形，额外保护边界和标记的 1 维特征子图，不声称支持论文所讨论的一切复形。
 

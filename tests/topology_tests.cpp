@@ -1,4 +1,5 @@
 #include "topology.hpp"
+#include "strict_internal.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -90,6 +91,33 @@ void collinear_patch() {
     }
     check(area2 == 4, "collinear flip changed patch area");
     strict_accepts(a);
+}
+void strict_connectivity_and_area_priority() {
+    using fm::detail::Issue;
+    const auto expect_issue = [](Mesh mesh, Issue expected) {
+        try {
+            process(mesh, mesh.faces.size(), {}, Mode::strict);
+        } catch (const fm::detail::MeshIssue& e) {
+            check(e.kind == expected, "wrong strict topology error priority");
+            return;
+        }
+        throw std::runtime_error("strict mode accepted malformed topology");
+    };
+
+    Mesh winding = {{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
+                    {{0, 1, 2}, {0, 1, 3}}};
+    expect_issue(winding, Issue::connectivity);
+    winding.vertices[2] = {2, 0, 0};
+    expect_issue(winding, Issue::zero_area);
+
+    // A closed shell and an open face share only one vertex. Pairing edges
+    // alone cannot see the second fan at that vertex.
+    Mesh disconnected = {
+        {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {-1, 0, 0}, {0, -1, 0}},
+        {{0, 2, 1}, {0, 1, 3}, {1, 2, 3}, {2, 0, 3}, {0, 4, 5}}};
+    expect_issue(disconnected, Issue::connectivity);
+    disconnected.vertices[5] = {-2, 0, 0};
+    expect_issue(disconnected, Issue::zero_area);
 }
 void fans_and_duplicate() {
     Mesh bow = {{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {-1, 0, 0}, {0, -1, 0}},
@@ -252,6 +280,7 @@ int main() {
     try {
         direct_and_errors();
         collinear_patch();
+        strict_connectivity_and_area_priority();
         fans_and_duplicate();
         ambiguous_open_sheets();
         std::cout << "automatic topology pipeline passed\n";

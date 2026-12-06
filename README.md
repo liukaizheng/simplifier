@@ -1,8 +1,8 @@
-# 保特征的三角网格简化器（C++17）
+# 保特征的三角网格简化器
 
-用于**静态几何 LOD**：在普通曲面上用面积加权 QEM 选择折叠；把开放边界、锐边和用户指定的棱线视为不可随意穿越的折线图。平直棱线可以大幅删点，弯曲棱线受偏差预算约束，角点、分叉点和指定锚点保留原坐标。支持几何 OBJ 和 Facet Studio（painter）V1 涂色工程，没有第三方库依赖。
+用于**静态几何 LOD**：在普通曲面上用面积加权 QEM 选择折叠；把开放边界、锐边和用户指定的棱线视为不可随意穿越的折线图。平直棱线可以大幅删点，弯曲棱线受偏差预算约束，角点、分叉点和指定锚点保留原坐标。支持几何 OBJ 和 Facet Studio（painter）V1 涂色工程。内部拓扑使用 `gpf::ManifoldMesh`（`gpf/manifold_mesh.hpp`），公开的 `fm::Mesh` 输入输出不变。
 
-实测单线程 Release 在含一条锐脊的曲面上将 **4,718,592 面减至 1,179,648 面，7.15 秒，进程峰值工作集 798 MiB**。这是内存中简化的时间，不含 OBJ 读写，不是对任意网格的耗时承诺。另有 Stanford Bunny 的双向采样误差结果。
+[同机对照](docs/validation.md#1-manifoldmesh-替换前后)中，闭合模型从 **2,063,860 面减至 515,966 面**，相对旧半边数组，简化耗时从 2.630 秒降至 2.193 秒，输出 OBJ 逐字节相同。
 
 - [CLI 自动处理非流形输入：策略、诊断、百万面实例](docs/topology.md)
 - [算法、误差界和复杂度](docs/algorithm.md)
@@ -11,7 +11,9 @@
 
 ## 编译与运行
 
-需要 64 位 C++17 工具链（标准库支持浮点 `std::from_chars` / `to_chars`）和 CMake ≥ 3.16。
+需要 64 位 C++23 工具链（标准库支持浮点 `std::from_chars` / `to_chars`）、CMake ≥ 3.20，以及使用分桶 `new_in()` 的 `gpf::ManifoldMesh`（使用更新后的 `mesh` 源码或已安装的 `gpf::mesh` 包）。公开头文件仍可从 C++17 调用。
+
+默认使用同级的 `../mesh`；若不在该位置，配置时加 `-DFM_GPF_MESH_SOURCE_DIR=/path/to/mesh`。使用已安装的包时，设 `-DFM_GPF_MESH_SOURCE_DIR=` 并通过 `gpf_DIR` 或 `CMAKE_PREFIX_PATH` 指向安装。
 
 **Windows / Visual Studio**，在项目根目录执行：
 

@@ -32,7 +32,7 @@ mesh_simplify raw.obj lod.obj --faces 500000 --topology strict
 
 ## 从原始文件验证
 
-Windows x64 / MSVC Release、单线程，四个原始 OBJ 用完全相同的 `--ratio 0.25` 和默认保护参数。下表时间为一次实际运行的端到端耗时，含 OBJ I/O 与自动检查；不是性能承诺。
+以下是旧半边数组后端的历史数据。Windows x64 / MSVC Release、单线程，四个原始 OBJ 用完全相同的 `--ratio 0.25` 和默认保护参数。下表时间为一次实际运行的端到端耗时，含 OBJ I/O 与自动检查；不是性能承诺。
 
 | 原文件 | 输出面 / 原始面 | 自动路径 | 耗时 | 峰值工作集 |
 |---|---:|---|---:|---:|

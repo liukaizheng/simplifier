@@ -1,8 +1,60 @@
 # 验证与实测
 
-## 1. 百万面性能（可在本地复现）
+## 1. ManifoldMesh 替换前后
 
-平台：Windows x64，AMD Ryzen 7 H 255，系统报告物理内存 31.3 GiB；MSVC 19.52，CMake Release，CPU 单线程。每种尺寸独立启动一次进程，用默认参数保留 25% 面数。
+- **闭合模型**：`build/398259-creases-ridge25-bandfit.obj`（2,063,860 面），以默认保护参数运行 `--topology strict --faces 515966`。`--ratio 0.25` 算出的目标为 515,965；闭合网格每次折叠删除两个面，不能在不超删的前提下达到奇数目标。
+- **开放网格**：`grid_bench 1024 0.25`（2,097,152 面），含规则开放边界和一条锐脊，见第 2 节的解析曲面。
+
+Apple M4、16 GiB、AppleClang 21，单线程 Release。三版各预热一次，再轮换顺序测量五次，取中位数。简化耗时含建拓扑、校验和输出压紧，不含文件 I/O 或造网格。峰值 RSS 是 macOS `/usr/bin/time -l` 报告的整进程数据。
+
+| 输入 | 指标 | 旧半边数组 `ffc7188` | `ManifoldMesh` 专用三角建网（此前） | `ManifoldMesh::new_in()`（当前） |
+|---|---|---:|---:|---:|
+| 闭合模型 | 简化耗时 | 2.630 s | 2.150 s | 2.193 s |
+| 闭合模型 | 端到端耗时（含 OBJ I/O） | 2.93 s | 2.45 s | 2.49 s |
+| 闭合模型 | 峰值 RSS | 369.7 MiB | 451.9 MiB | 571.8 MiB |
+| 开放网格 | 简化耗时 | 1.203 s | 0.568 s | 0.589 s |
+| 开放网格 | 峰值 RSS | 358.0 MiB | 449.3 MiB | 579.0 MiB |
+
+当前统一使用 `ManifoldMesh::new_in()` 分桶建网，拓扑索引仍为 `std::size_t`。简化器检查重复面和顶点面扇，通过 link condition 后调用通用折叠接口原地重接半边。相对旧半边数组，两组简化耗时分别下降 16.6% 和 51.0%。相对此前的专用建网，两组简化耗时中位数分别增加 2.0% 和 3.7%，峰值 RSS 分别多约 120 MiB 和 130 MiB。以上结果不能外推到所有网格或平台。
+
+闭合模型均输出 **515,966 面**（流形），折叠 773,947 次、7 轮；输入锐边 13,395 条、锁定顶点 3,321 个，`max_chain_bound_rel` 为 `0.000679674`。每次对照均用 `cmp` 验证 OBJ **逐字节相同**。开放网格均输出 **524,288 面**，折叠 787,936 次、7 轮；用同一造网格代码导出的 OBJ 亦通过 `cmp`。两组输出均通过严格模式回读。
+
+此前用 `surface_error` 对原闭合模型与同一份 LOD 双向各采样 50,000 点（距离除以原包围盒最长边）：
+
+| 方向 | RMS 距离 | 采样最大距离 |
+|---|---:|---:|
+| 原网格 → 简化网格 | 1.57056e-5 | 5.64726e-4 |
+| 简化网格 → 原网格 | 1.55364e-5 | 5.41012e-4 |
+
+本轮日志与输出在 `build/decimate-new-in/`，其 `before/` 下保留了删除专用入口前的 Release 二进制。以下复现旧半边数组与当前 `ManifoldMesh` 的对照（macOS，Bash，从项目根目录执行；同级 `mesh` 使用更新后的源码）：
+
+```sh
+mkdir -p build/decimate-baseline-src
+git archive ffc7188 | tar -x -C build/decimate-baseline-src
+cmake -S build/decimate-baseline-src -B build/decimate-repro-baseline -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build/decimate-repro-manifold -DCMAKE_BUILD_TYPE=Release
+cmake --build build/decimate-repro-baseline --parallel
+cmake --build build/decimate-repro-manifold --parallel
+input=build/398259-creases-ridge25-bandfit.obj
+dir=build/decimate-repro-results
+mkdir -p "$dir"
+for i in 0 1 2 3 4 5; do   # 第 0 轮预热，其余取中位数
+  order="baseline manifold"
+  if (( i % 2 )); then order="manifold baseline"; fi
+  for backend in $order; do
+    /usr/bin/time -l "build/decimate-repro-$backend/mesh_simplify" "$input" \
+      "$dir/$backend.obj" --topology strict --faces 515966 > "$dir/closed-$backend-$i.log" 2>&1
+    /usr/bin/time -l "build/decimate-repro-$backend/grid_bench" 1024 0.25 \
+      > "$dir/open-$backend-$i.log" 2>&1
+  done
+  cmp "$dir/baseline.obj" "$dir/manifold.obj" || exit 1
+done
+./build/decimate-repro-manifold/surface_error "$input" "$dir/manifold.obj" 50000
+```
+
+## 2. 百万面规则网格（原版历史数据）
+
+以下是旧半边数组后端的历史结果，不代表新内核性能。平台：Windows x64，AMD Ryzen 7 H 255，系统报告物理内存 31.3 GiB；MSVC 19.52，CMake Release，CPU 单线程。每种尺寸独立启动一次进程，用默认参数保留 25% 面数。
 
 测试网格为 $[0,1]^2$ 上的规则三角剖分，$z=0.65|x-0.5|+0.04\sin(2\pi x)\sin(2\pi y)$；既有平缓曲率也有一条穿过开放边界的锐脊。每个网格均检测到 N 条原始脊边，锁定 4 个外角与 2 个脊端点。
 
@@ -22,9 +74,9 @@
 
 单配置生成器下使用 `./build/grid_bench`。Linux / macOS 上基准使用 `getrusage` 报告峰值 RSS；上述数值仅为本次 Windows 实测。
 
-## 2. 真实扫描件和曲面误差
+## 3. 真实扫描件和曲面误差
 
-使用 [Stanford 3D Scanning Repository](https://graphics.stanford.edu/data/3Dscanrep/) 的 Bunny，`bunny/reconstruction/bun_zipper.ply`，仅转换坐标和三角形索引，无预处理或填洞。扫描数据不作为源码依赖。
+以下 Bunny 实测来自原版后端。使用 [Stanford 3D Scanning Repository](https://graphics.stanford.edu/data/3Dscanrep/) 的 Bunny，`bunny/reconstruction/bun_zipper.ply`，仅转换坐标和三角形索引，无预处理或填洞。扫描数据不作为源码依赖。
 
 - 默认参数，`--ratio 0.25`：**69,451 → 17,363 面**，26,075 次折叠，7 轮，简化时间 **0.116 s**（不含 OBJ 读写）。原始边界 223 条、锐边 550 条、锁定顶点 632 个。
 - 最终 `max_chain_bound_rel = 0.000998283`，在默认的 0.001 特征预算内。它与下表的全表面抽样距离不是同一个指标。
@@ -50,18 +102,18 @@ data {if ($1!=3) exit 1; print "f",$2+1,$3+1,$4+1}' > build/bunny.obj
 ./build/Release/surface_error.exe build/bunny.obj build/bunny-lod.obj 50000
 ```
 
-## 3. 自动化检查
+## 4. 自动化检查
 
 ```sh
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-当前 Release 构建（含基准工具）6/6 个 CTest 通过。内置 CLI 对四个非理想原始 OBJ 的独立测试见[自动拓扑处理实测](topology.md#从原始文件验证)。`mesh_invariants` 用独立的输出面表检查重复面、边入射与绕序、顶点 link 连通性、Euler 示性数、连通分量和边界环数，而不是仅验证“程序跑完了”。其中包括：
+Release 和 Debug ASan/UBSan 均通过：简化器 6/6，`gpf` 网格库 60/60。回归覆盖通用分桶建网、非法边入射、折叠后面角顺序和属性、连续边界折叠后的顶点锚点，以及连通性错误与零面积面同时存在时的诊断顺序。内置 CLI 对四个非理想原始 OBJ 的独立测试见[自动拓扑处理实测](topology.md#从原始文件验证)。`mesh_invariants` 用独立的输出面表检查重复面、边入射与绕序、顶点 link 连通性、Euler 示性数、连通分量和边界环数，而不是仅验证“程序跑完了”。其中包括：
 
 - 折纸状开放网格：整条锐脊仍连续、两侧仍有显著法线夹角，端点与角点位置精确不变。
 - 细分立方体可还原为 8 点 12 面；未细分的锐边立方体要求 6 面时保留 12 面。关闭锐边检测的四面体壳仍因拓扑条件不能缩塌。
-- 闭合球面指定奇数目标 101，停在 102，不向下超删；验证无边界、朝外绕序及径向偏差。
-- 弯曲圆环边界：容差为零时保持原多段线；放宽后检查内外两个环均在，独立计算原始所有边界顶点到对应输出环的最近距离并对照累计预算。
+- 闭合球面指定奇数目标 101，停在 102，不向下超删；验证无边界、朝外绕序及径向偏差。极小四面体提供一批最便宜但不可折叠的边，验证拒绝该批后仍能继续简化同一输入中较贵的开放片。
+- 弯曲圆环边界：容差为零时保持原多段线；放宽后检查两个环、边界标签与累计偏差的迁移。每个原始边界点须落在同一环某条保留边的偏差界内。
 - 平面上手工标记的折线与锚点；核查输出特征标签、新顶点索引与几何跨度。两个独立分量，以及远离原点的世界坐标。
 - 拒绝非流形边、断开的面扇、重复面、绕序冲突、退化/越界面、非有限坐标与非法选项。
 

@@ -3,84 +3,100 @@
 #include "strict_internal.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cassert>
 #include <cmath>
-#include <cstdint>
+#include <cstddef>
+#include <gpf/manifold_mesh.hpp>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fm {
 namespace {
 using namespace detail;
+using gpf::EdgeId;
+using gpf::FaceId;
+using gpf::HalfedgeId;
+using gpf::VertexId;
 constexpr Index nil = std::numeric_limits<Index>::max();
 constexpr double anchor_weight = 1e-4;
-Index next(Index h) { return h % 3 == 2 ? h - 2 : h + 1; }
-Index prev(Index h) { return h % 3 == 0 ? h + 2 : h - 1; }
-std::uint64_t edge_key(Index a, Index b) {
-    return (std::uint64_t(std::min(a, b)) << 32) | std::max(a, b);
-}
 [[noreturn]] void invalid(const std::string& message) {
     throw std::invalid_argument(message);
 }
 
-struct EdgeRef {
-    Index a, b, h;
-};
 struct Feature {
     double bound;
     bool boundary;
 }; // original polyline -> current segment bound
 struct Candidate {
-    double cost;
-    Index h;
+    // Keep the full double score without padding each compact corner ID
+    // to double alignment. Compare decoded scores, not their bytes.
+    std::array<std::byte, sizeof(double)> score;
+    Index corner;
+    Candidate(double cost, Index c)
+        : score(std::bit_cast<decltype(score)>(cost)), corner(c) {}
+    bool operator<(const Candidate& other) const {
+        const auto a = std::bit_cast<double>(score);
+        const auto b = std::bit_cast<double>(other.score);
+        return a != b ? a < b : corner < other.corner;
+    }
 };
 struct Move {
     Vec3 p;
     double cost;
     Index keep, drop;
-    Index leg;
-    double bound; // surviving feature edge to update (0 = none)
+    EdgeId leg; // the other feature edge at drop, if any
+    double bound;
 };
 struct Moves {
     std::array<Move, 4> items;
     int count = 0;
-    void add(Vec3 p, double cost, Index keep, Index drop, Index leg = 0,
+    void add(Vec3 p, double cost, Index keep, Index drop, EdgeId leg = {},
              double bound = 0) {
         items[count++] = {p, cost, keep, drop, leg, bound};
     }
 };
 enum class ProposalMode { score_only, all_moves };
-enum Role : unsigned char { smooth, chain, locked };
+enum Role : unsigned char { smooth, feature_endpoint, chain, locked };
 
 class Engine {
     Mesh& mesh;
     const Options& opt;
     Stats stats;
-    std::size_t live;
     Vec3 center{};
     double scale = 0, normal_cos = 0;
-    // Halfedge h is face h/3, corner h%3. Deleted face slots are not reused in
-    // a pass.
-    std::vector<Index> twin, head, around_next, label;
-    std::vector<Feature> features{
-        {0, false}}; // 0 = ordinary edge; twins share a feature ID
+    // The working connectivity lives in gpf. Original vertex/face IDs
+    // remain stable, so geometry and per-face paint/provenance stay in place.
+    gpf::ManifoldMesh<gpf::Empty, gpf::Empty, Index> topology;
+    std::vector<Feature> features{{0, false}}; // edge property 0 = ordinary
     std::vector<Vec3> pos;
     std::vector<Quadric> quad;
     std::vector<Role> role;
-    std::vector<unsigned char> boundary, busy;
-    std::vector<Index> mark;
-    Index epoch = 0;
+    std::vector<unsigned char> busy;
+    std::vector<Index> link_marks;
+    Index link_epoch = 0;
 
-    Index from(Index h) const { return mesh.faces[h / 3][h % 3]; }
-    Index to(Index h) const { return from(next(h)); }
-    template <class Fn> void neighbors(Index v, Fn fn) const {
-        for (Index h = head[v]; h != nil; h = around_next[h]) {
-            fn(h, to(h));
-            // An incoming boundary edge has no outgoing twin at v.
-            Index p = prev(h);
-            if (twin[p] == nil) {
-                fn(p, from(p));
+    bool live_vertex(Index v) const {
+        return v < topology.n_vertices_capacity() &&
+               !topology.vertex_is_deleted(VertexId{v});
+    }
+    // Decimation visits real face corners only; use an invalid ID in place
+    // of the exterior twin when checking for a boundary.
+    HalfedgeId face_twin(HalfedgeId h) const {
+        const auto k = topology.he_twin(h);
+        return topology.he_is_boundary(k) ? HalfedgeId{} : k;
+    }
+    template <class Fn> void for_each_edge_corner(Fn fn) const {
+        for (const auto f : topology.faces()) {
+            auto h = topology.f_halfedge(f.id);
+            for (Index c = 0; c < 3; ++c, h = topology.he_next(h)) {
+                const auto other = topology.he_face(topology.he_twin(h));
+                if (!other.valid() || f.id < other) {
+                    fn(h, static_cast<Index>(3 * f.id.idx + c));
+                }
             }
         }
     }
@@ -106,16 +122,14 @@ class Engine {
             mesh.face_sources.size() != mesh.faces.size()) {
             invalid("face_sources must have one entry per face");
         }
-        if (mesh.faces.size() >= nil / 3 || mesh.vertices.size() >= nil) {
+        // The candidate tie-break encodes the original face and corner.
+        if (mesh.faces.size() > nil / 3 || mesh.vertices.size() >= nil) {
             invalid("mesh exceeds 32-bit index capacity");
         }
     }
-    void index_faces() {
+    void normalize_input() {
         const auto n = mesh.vertices.size(), m = mesh.faces.size();
-        head.assign(n, nil);
-        around_next.resize(3 * m);
-        twin.assign(3 * m, nil);
-        label.assign(3 * m, 0);
+        std::vector<unsigned char> referenced(n);
         for (Index f = 0; f < m; ++f) {
             const auto& t = mesh.faces[f];
             if (t[0] >= n || t[1] >= n || t[2] >= n) {
@@ -124,10 +138,8 @@ class Engine {
             if (t[0] == t[1] || t[1] == t[2] || t[2] == t[0]) {
                 invalid("repeated index at face " + std::to_string(f));
             }
-            for (Index j = 0; j < 3; ++j) {
-                Index h = 3 * f + j, v = t[j];
-                around_next[h] = head[v];
-                head[v] = h;
+            for (Index v : t) {
+                referenced[v] = 1;
             }
         }
         Vec3 lo = mesh.vertices[mesh.faces[0][0]], hi = lo;
@@ -136,7 +148,7 @@ class Engine {
             if (!finite(p)) {
                 invalid("non-finite coordinate at vertex " + std::to_string(i));
             }
-            if (head[i] == nil) {
+            if (!referenced[i]) {
                 continue;
             }
             lo = {std::min(lo.x, p.x), std::min(lo.y, p.y),
@@ -151,31 +163,21 @@ class Engine {
             invalid("invalid bounding box; rescale the input coordinates");
         }
         pos.resize(n);
-        quad.resize(n);
         for (Index i = 0; i < n; ++i) {
-            if (head[i] != nil) {
+            if (referenced[i]) {
                 pos[i] = (mesh.vertices[i] - center) / scale;
             }
         }
     }
-    void build_edges() {
-        std::vector<std::uint64_t> requested;
-        for (auto e : opt.crease_edges) {
-            if (e[0] >= pos.size() || e[1] >= pos.size() || e[0] == e[1]) {
-                invalid("invalid user crease indices");
-            }
-            requested.push_back(edge_key(e[0], e[1]));
-        }
-        std::sort(requested.begin(), requested.end());
-        requested.erase(std::unique(requested.begin(), requested.end()),
-                        requested.end());
-        std::size_t req = 0;
-        std::vector<Vec3> normals(mesh.faces.size());
-        std::vector<EdgeRef> edges(3 * mesh.faces.size());
+    Vec3 face_cross(const Triangle& t) const {
+        const Vec3 p = pos[t[0]];
+        return cross(pos[t[1]] - p, pos[t[2]] - p);
+    }
+    void build_quadrics() {
+        quad.resize(pos.size());
         for (Index f = 0; f < mesh.faces.size(); ++f) {
             const auto& t = mesh.faces[f];
-            Vec3 p = pos[t[0]];
-            Vec3 n = cross(pos[t[1]] - p, pos[t[2]] - p);
+            Vec3 n = face_cross(t);
             const double twice_area = std::sqrt(norm2(n));
             if (!(twice_area > 0)) {
                 throw MeshIssue(Issue::zero_area,
@@ -183,89 +185,101 @@ class Engine {
                                     std::to_string(f));
             }
             n = n / twice_area;
-            normals[f] = n;
-            const double d = -dot(n, p),
+            const double d = -dot(n, pos[t[0]]),
                          w = twice_area / 6.0; // one third of face area
-            for (Index j = 0; j < 3; ++j) {
-                Index a = t[j], b = t[(j + 1) % 3];
-                quad[a].plane(n, d, w);
-                quad[a].anchor(pos[a], anchor_weight * w);
-                edges[3 * f + j] = {std::min(a, b), std::max(a, b), 3 * f + j};
+            for (Index v : t) {
+                quad[v].plane(n, d, w);
+                quad[v].anchor(pos[v], anchor_weight * w);
             }
         }
-        std::sort(edges.begin(), edges.end(), [](EdgeRef x, EdgeRef y) {
-            return x.a != y.a ? x.a < y.a : x.b < y.b;
-        });
-        const double sharp_cos = cos_deg(opt.sharp_angle_deg);
-        for (std::size_t i = 0; i < edges.size();) {
-            std::size_t j = i + 1;
-            while (j < edges.size() && edges[j].a == edges[i].a &&
-                   edges[j].b == edges[i].b) {
-                ++j;
+    }
+    void check_triangle_topology() const {
+        // Edge pairing and boundary linking leave disjoint fan cycles at
+        // each vertex. Walking one cycle per vertex must cover all halfedges.
+        std::size_t walked = 0;
+        for (const auto v : topology.vertices()) {
+            const auto start = topology.v_halfedge(v.id);
+            auto h = start;
+            std::size_t degree = 0;
+            do {
+                h = topology.he_twin(topology.he_prev(h));
+                ++degree;
+            } while (h != start);
+            walked += degree;
+
+            // A two-halfedge interior fan consists of the same triangle in
+            // opposite windings. A valid fan of size two has an exterior side.
+            if (degree == 2 && !topology.he_is_boundary(start)) {
+                const auto other = topology.he_twin(topology.he_prev(start));
+                const auto duplicate =
+                    std::max(topology.he_face(start), topology.he_face(other));
+                invalid("duplicate triangle at face " +
+                        std::to_string(duplicate.idx));
             }
-            Index h = edges[i].h, k = nil;
-            const bool rim = j == i + 1;
-            bool sharp = false;
-            if (!rim) {
-                if (j - i != 2) {
-                    throw MeshIssue(Issue::connectivity,
-                                    "non-manifold edge at vertices " +
-                                        std::to_string(edges[i].a) + "," +
-                                        std::to_string(edges[i].b));
-                }
-                k = edges[i + 1].h;
-                if (from(h) == from(k)) {
-                    throw MeshIssue(Issue::connectivity,
-                                    "inconsistent winding at face " +
-                                        std::to_string(h / 3));
-                }
-                if (from(prev(h)) == from(prev(k))) {
-                    throw MeshIssue(Issue::connectivity,
-                                    "duplicate triangle at face " +
-                                        std::to_string(h / 3));
-                }
-                twin[h] = k;
-                twin[k] = h;
-                const bool seam =
-                    !mesh.face_paint.empty() &&
-                    mesh.face_paint[h / 3] != mesh.face_paint[k / 3];
-                sharp =
-                    seam || (opt.sharp_angle_deg < 180 &&
-                             dot(normals[h / 3], normals[k / 3]) <= sharp_cos);
-            }
-            const auto key = edge_key(edges[i].a, edges[i].b);
-            if (req < requested.size() && requested[req] < key) {
+        }
+        if (walked != topology.n_halfedges()) {
+            invalid("disconnected vertex face fan");
+        }
+    }
+    void build_topology() {
+        try {
+            topology = decltype(topology)::new_in(mesh.faces);
+            check_triangle_topology();
+        } catch (const std::invalid_argument& error) {
+            // Keep the CLI's collinear-face repair ahead of connectivity
+            // recovery when both issues are present.
+            build_quadrics();
+            throw MeshIssue(Issue::connectivity, error.what());
+        }
+    }
+    void classify_edges() {
+        role.assign(pos.size(), smooth);
+        // Area was validated when building quadrics. Recompute normals only
+        // for dihedral tests, avoiding an input-sized temporary array.
+        const auto normal = [&](std::size_t f) {
+            const Vec3 n = face_cross(mesh.faces[f]);
+            return n / std::sqrt(norm2(n));
+        };
+        for (const auto& [a, b] : opt.crease_edges) {
+            if (!live_vertex(a) || !live_vertex(b)) {
                 invalid("requested crease is not a mesh edge");
             }
-            if (req < requested.size() && requested[req] == key) {
-                sharp = true;
-                ++req;
+            const auto e = topology.e_from_vertices(VertexId{a}, VertexId{b});
+            if (!e.valid()) {
+                invalid("requested crease is not a mesh edge");
             }
-            if (rim || sharp) {
-                Index id = static_cast<Index>(features.size());
-                features.push_back({0, rim});
-                label[h] = id;
-                if (k != nil) {
-                    label[k] = id;
-                }
-                if (rim) {
-                    ++stats.boundary_edges;
-                } else {
-                    ++stats.crease_edges;
-                }
-            }
-            i = j;
+            topology.edge_prop(e) = 1; // mark before assigning feature IDs
         }
-        if (req != requested.size()) {
-            invalid("requested crease is not a mesh edge");
+        const double sharp_cos = cos_deg(opt.sharp_angle_deg);
+        for (const auto e : topology.edges()) {
+            const auto h = topology.e_halfedge(e.id);
+            const auto k = face_twin(h);
+            auto& id = topology.edge_prop(e.id);
+            const bool rim = !k.valid();
+            if (!rim && !id) {
+                const auto f = topology.he_face(h).idx,
+                           g = topology.he_face(k).idx;
+                const bool seam = !mesh.face_paint.empty() &&
+                                  mesh.face_paint[f] != mesh.face_paint[g];
+                if (!seam && !(opt.sharp_angle_deg < 180 &&
+                               dot(normal(f), normal(g)) <= sharp_cos)) {
+                    continue;
+                }
+            }
+            id = static_cast<Index>(features.size());
+            features.push_back({0, rim});
+            const auto [a, b] = topology.he_vertices(h);
+            role[a.idx] = role[b.idx] = feature_endpoint;
+            if (rim) {
+                ++stats.boundary_edges;
+            } else {
+                ++stats.crease_edges;
+            }
         }
     }
     void classify_vertices() {
-        const auto n = pos.size();
-        role.assign(n, smooth);
-        boundary.assign(n, 0);
         for (Index v : opt.pinned_vertices) {
-            if (v >= n || head[v] == nil) {
+            if (!live_vertex(v)) {
                 invalid("invalid or unreferenced pinned vertex");
             }
             role[v] = locked;
@@ -281,43 +295,21 @@ class Engine {
             }
         }
         const double corner_cos = cos_deg(opt.corner_angle_deg);
-        for (Index v = 0; v < n; ++v) {
-            Index start = head[v];
-            if (start == nil) {
-                continue;
-            }
-            // Edge-manifold does not imply vertex-manifold: check the fan is
-            // one disk/half-disk.
-            std::size_t degree = 0, walked = 0;
-            for (Index h = head[v]; h != nil; h = around_next[h]) {
-                ++degree;
-                if (twin[h] == nil) {
-                    start = h;
-                    boundary[v] = 1;
-                }
-            }
-            Index h = start;
-            do {
-                ++walked;
-                h = twin[prev(h)];
-            } while (h != nil && h != start && walked <= degree);
-            if (walked != degree) {
-                throw MeshIssue(Issue::connectivity,
-                                "disconnected face fan at vertex " +
-                                    std::to_string(v));
-            }
-            Index adj[2]{}, ids[2]{};
-            unsigned count = 0;
-            neighbors(v, [&](Index e, Index w) {
-                if (label[e]) {
-                    if (count < 2) {
-                        adj[count] = w;
-                        ids[count] = label[e];
+        for (std::size_t v = 0; v < role.size(); ++v) {
+            // Smooth and already-pinned vertices need no fan traversal.
+            if (role[v] == feature_endpoint) {
+                Index adj[2]{}, ids[2]{};
+                unsigned count = 0;
+                for (const auto h :
+                     topology.vertex(VertexId{v}).outgoing_halfedges()) {
+                    if (const auto id = topology.edge_prop(h.edge().id); id) {
+                        if (count++ == 2) {
+                            break; // a junction is locked regardless of angle
+                        }
+                        adj[count - 1] = static_cast<Index>(h.to().id.idx);
+                        ids[count - 1] = id;
                     }
-                    ++count;
                 }
-            });
-            if (count && role[v] != locked) {
                 role[v] = locked;
                 if (count == 2 &&
                     features[ids[0]].boundary == features[ids[1]].boundary) {
@@ -341,44 +333,55 @@ class Engine {
         if (role[drop] != chain) {
             return;
         }
-        Index leg = 0, other = nil;
-        neighbors(drop, [&](Index h, Index w) {
-            if (label[h] && label[h] != edge) {
-                leg = label[h];
-                other = w;
+        EdgeId leg;
+        Index leg_feature = 0, other = nil;
+        for (const auto h :
+             topology.vertex(VertexId{drop}).outgoing_halfedges()) {
+            const auto e = h.edge().id;
+            if (const auto id = topology.edge_prop(e); id && id != edge) {
+                leg = e;
+                leg_feature = id;
+                other = static_cast<Index>(h.to().id.idx);
+                break;
             }
-        });
-        if (!leg || other == keep) {
+        }
+        if (!leg.valid() || other == keep) {
             return;
         }
         // AB + BC -> AC. By convexity of distance to AC, the old two segments
         // deviate by at most dist(B,AC). Carry both historical bounds, not just
         // this step's error.
         double d = point_segment_distance(pos[drop], pos[keep], pos[other]);
-        double bound = std::max(features[edge].bound, features[leg].bound) + d;
+        double bound =
+            std::max(features[edge].bound, features[leg_feature].bound) + d;
         if (bound <= opt.feature_tolerance) {
             out.add(pos[keep], q.cost(pos[keep]), keep, drop, leg, bound);
         }
     }
-    void proposals(Index h, Moves& out, ProposalMode mode) const {
-        Index u = from(h), v = to(h);
+    void proposals(HalfedgeId h, Moves& out, ProposalMode mode) const {
+        const auto [a_id, b_id] = topology.he_vertices(h);
+        Index u = static_cast<Index>(a_id.idx),
+              v = static_cast<Index>(b_id.idx);
         if (u > v) {
             std::swap(u, v); // repeatable tie-break and smooth survivor
         }
         if (role[u] == locked && role[v] == locked) {
             return;
         }
-        if (boundary[u] && boundary[v] && twin[h] != nil) {
-            return; // interior chord pinches boundary
-        }
-        if (role[u] != smooth && role[v] != smooth && !label[h]) {
+        if (role[u] != smooth && role[v] != smooth) {
+            const auto e = topology.he_edge(h);
+            const auto id = topology.edge_prop(e);
+            if (!id || (topology.v_is_boundary(a_id) &&
+                        topology.v_is_boundary(b_id) && face_twin(h).valid())) {
+                return; // unmarked shortcut or an interior boundary chord
+            }
+            const Quadric q = quad[u] + quad[v];
+            feature_move(out, u, v, id, q);
+            feature_move(out, v, u, id, q);
             return;
         }
         const Quadric q = quad[u] + quad[v];
-        if (role[u] != smooth && role[v] != smooth) {
-            feature_move(out, u, v, label[h], q);
-            feature_move(out, v, u, label[h], q);
-        } else if (role[u] != smooth || role[v] != smooth) {
+        if (role[u] != smooth || role[v] != smooth) {
             if (role[v] != smooth) {
                 std::swap(u, v);
             }
@@ -405,56 +408,61 @@ class Engine {
             }
         }
     }
-    bool link_ok(Index h) {
-        Index k = twin[h], u = from(h), v = to(h), a = from(prev(h)),
-              b = k == nil ? nil : from(prev(k));
-        for (Index side : {h, k}) {
-            if (side != nil) {
-                Index l = next(side), r = prev(side);
-                // Don't fuse two labeled edges of a 3-cycle or remove the last
-                // triangle of a disk.
-                if ((label[l] && label[r]) ||
-                    (twin[l] == nil && twin[r] == nil)) {
-                    return false;
-                }
+    bool link_ok(HalfedgeId h, HalfedgeId k) {
+        for (const auto side : {h, k}) {
+            if (!side.valid()) {
+                continue;
+            }
+            const auto p = topology.he_prev(side), n = topology.he_next(side);
+            if ((topology.edge_prop(topology.he_edge(p)) &&
+                 topology.edge_prop(topology.he_edge(n))) ||
+                (!face_twin(p).valid() && !face_twin(n).valid())) {
+                return false; // don't fuse feature labels or erase a disk
             }
         }
-        if (++epoch == 0) {
-            std::fill(mark.begin(), mark.end(), 0);
-            ++epoch;
+        const auto a = topology.he_to(topology.he_next(h));
+        const auto b =
+            k.valid() ? topology.he_to(topology.he_next(k)) : VertexId{};
+        if (++link_epoch == 0) {
+            std::fill(link_marks.begin(), link_marks.end(), 0);
+            ++link_epoch;
         }
-        neighbors(u, [&](Index, Index w) { mark[w] = epoch; });
-        bool ok = true;
-        neighbors(v, [&](Index, Index w) {
-            if (mark[w] == epoch && w != a && w != b) {
-                ok = false;
-            }
-        });
-        if (!ok || b == nil) {
-            return ok;
-        }
-        // Lk(u) intersection Lk(v) must not contain the EDGE ab either
-        // (tetrahedron shell).
-        auto has_ab = [&](Index x) {
-            for (Index e = head[x]; e != nil; e = around_next[e]) {
-                Index p = to(e), q = from(prev(e));
-                if ((p == a && q == b) || (p == b && q == a)) {
-                    return true;
-                }
-            }
-            return false;
+        const auto rotate = [&](HalfedgeId out) {
+            return topology.he_twin(topology.he_prev(out));
         };
-        return !(has_ab(u) && has_ab(v));
+        auto out = h;
+        unsigned degree_u = 0, degree_v = 0;
+        do {
+            link_marks[topology.he_to(out).idx] = link_epoch;
+            ++degree_u;
+            out = rotate(out);
+        } while (out != h);
+        const auto start = topology.he_twin(h); // may be on the boundary loop
+        out = start;
+        do {
+            const auto v = topology.he_to(out);
+            if (v != a && v != b && link_marks[v.idx] == link_epoch) {
+                return false;
+            }
+            ++degree_v;
+            out = rotate(out);
+        } while (out != start);
+        // With only a and b shared, their edge is in both vertex links
+        // iff both links are 3-cycles (a tetrahedral shell).
+        return !k.valid() || degree_u != 3 || degree_v != 3 ||
+               topology.v_is_boundary(topology.he_from(h)) ||
+               topology.v_is_boundary(topology.he_to(h));
     }
-    bool geometry_ok(Index v, Vec3 p, Index f0, Index f1) const {
+    bool geometry_ok(Index v, Vec3 p, FaceId f0, FaceId f1) const {
         if (same(p, pos[v])) {
             return true;
         }
-        for (Index h = head[v]; h != nil; h = around_next[h]) {
-            if (h / 3 == f0 || h / 3 == f1) {
+        for (const auto h : topology.vertex(VertexId{v}).outgoing_halfedges()) {
+            const auto f = h.face().id;
+            if (!f.valid() || f == f0 || f == f1) {
                 continue;
             }
-            const Vec3 a = pos[to(h)], b = pos[from(prev(h))];
+            const Vec3 a = pos[h.to().id.idx], b = pos[h.next().to().id.idx];
             const Vec3 n = cross(a - pos[v], b - pos[v]),
                        m = cross(a - p, b - p);
             double n2 = norm2(n), m2 = norm2(m), d = dot(n, m);
@@ -465,63 +473,43 @@ class Engine {
         }
         return true;
     }
-    void unlink_corner(Index h) {
-        Index* link = &head[from(h)];
-        while (*link != h) {
-            link = &around_next[*link];
+    void contract(HalfedgeId h, const Move& m, Vec3 world) {
+        const VertexId keep{m.keep}, drop{m.drop};
+        Index leg_feature = 0;
+        VertexId other;
+        if (m.leg.valid()) {
+            leg_feature = topology.edge_prop(m.leg);
+            const auto [a, b] = topology.e_vertices(m.leg);
+            other = a == drop ? b : a;
         }
-        *link = around_next[h];
-    }
-    void contract(Index h, const Move& m, Vec3 world) {
-        const std::array<Index, 2> sides{h, twin[h]};
-        for (Index s : sides) {
-            if (s != nil) {
-                Index l = next(s), r = prev(s), a = twin[l], b = twin[r];
-                Index id = label[l]
-                               ? label[l]
-                               : label[r]; // link_ok excludes two labeled sides
-                if (a != nil) {
-                    twin[a] = b;
-                    label[a] = id;
-                }
-                if (b != nil) {
-                    twin[b] = a;
-                    label[b] = id;
-                }
-                unlink_corner(s);
-                unlink_corner(l);
-                unlink_corner(r);
-                mesh.faces[s / 3][0] = nil;
-                --live;
-            }
-        }
-        for (Index e = head[m.drop]; e != nil;) {
-            Index following = around_next[e];
-            mesh.faces[e / 3][e % 3] = m.keep;
-            around_next[e] = head[m.keep];
-            head[m.keep] = e;
-            e = following;
-        }
-        head[m.drop] = nil;
+        topology.collapse_edge(topology.he_edge(h), keep, drop);
         pos[m.keep] = m.p;
         mesh.vertices[m.keep] = world;
         quad[m.keep] = quad[m.keep] + quad[m.drop];
-        if (m.leg) {
-            features[m.leg].bound = m.bound;
+        if (leg_feature) {
+            // Unchanged endpoint pairs retain their edge properties. A
+            // deleted vertex's only surviving label is on this renamed leg
+            // (which can also merge into an ordinary edge at keep).
+            const auto leg = topology.e_from_vertices(keep, other);
+            assert(leg.valid());
+            topology.edge_prop(leg) = leg_feature;
+            features[leg_feature].bound = m.bound;
             stats.max_feature_bound =
                 std::max(stats.max_feature_bound, m.bound);
         }
         busy[m.keep] = busy[m.drop] = 1;
         ++stats.collapses;
     }
-    bool try_collapse(Index h) {
-        if (!link_ok(h)) {
-            return false;
-        }
+    bool try_collapse(HalfedgeId h) {
+        const auto k = face_twin(h);
         Moves moves;
         // Feature neighbors may have changed earlier in this pass.
         proposals(h, moves, ProposalMode::all_moves);
-        Index f0 = h / 3, f1 = twin[h] == nil ? nil : twin[h] / 3;
+        if (!moves.count || !link_ok(h, k)) {
+            return false;
+        }
+        const auto f0 = topology.he_face(h);
+        const auto f1 = k.valid() ? topology.he_face(k) : FaceId{};
         while (moves.count) {
             // At most 4 candidates. Try the next admissible placement if the
             // cheapest flips a face.
@@ -557,50 +545,68 @@ class Engine {
     }
     void decimate(std::size_t target) {
         busy.resize(pos.size());
-        mark.resize(pos.size());
+        link_marks.resize(topology.n_vertices_capacity());
         std::vector<Candidate> candidates;
-        candidates.reserve((3 * live + stats.boundary_edges) / 2);
-        while (live > target) {
+        candidates.reserve(topology.n_edges());
+        while (topology.n_faces() > target) {
             ++stats.passes;
             std::fill(busy.begin(), busy.end(), static_cast<unsigned char>(0));
             candidates.clear();
-            for (Index f = 0; f < mesh.faces.size(); ++f) {
-                if (mesh.faces[f][0] != nil) {
-                    for (Index h = 3 * f; h < 3 * f + 3; ++h) {
-                        if (twin[h] < h) {
-                            continue;
-                        }
-                        Moves m;
-                        proposals(h, m, ProposalMode::score_only);
-                        if (!m.count) {
-                            continue;
-                        }
-                        double cost = m.items[0].cost;
-                        for (int i = 1; i < m.count; ++i) {
-                            cost = std::min(cost, m.items[i].cost);
-                        }
-                        candidates.push_back({cost, h});
-                    }
+            for_each_edge_corner([&](HalfedgeId h, Index corner) {
+                Moves m;
+                proposals(h, m, ProposalMode::score_only);
+                if (!m.count) {
+                    return;
                 }
-            }
-            std::sort(candidates.begin(), candidates.end(),
-                      [](Candidate a, Candidate b) {
-                          return a.cost != b.cost ? a.cost < b.cost : a.h < b.h;
-                      });
-            std::size_t accepted = 0,
-                        quota = std::max<std::size_t>(1, live / 10);
-            for (Candidate c : candidates) {
-                Index h = c.h;
-                if (mesh.faces[h / 3][0] == nil || busy[from(h)] ||
-                    busy[to(h)]) {
+                double cost = m.items[0].cost;
+                for (int i = 1; i < m.count; ++i) {
+                    cost = std::min(cost, m.items[i].cost);
+                }
+                candidates.emplace_back(cost, corner);
+            });
+            std::size_t accepted = 0;
+            const auto quota =
+                std::max<std::size_t>(1, topology.n_faces() / 10);
+            auto next = candidates.begin(), sorted_end = next;
+            const auto end = candidates.end();
+            auto batch = 2 * quota;
+            while (next != end) {
+                if (next == sorted_end) {
+                    // Most passes hit the quota before visiting every edge.
+                    // Sort only what we need, in exactly the same order as a
+                    // full sort (including ties). Continue into the tail if
+                    // rejected collapses exhaust the sorted prefix.
+                    const auto remaining = static_cast<std::size_t>(end - next);
+                    sorted_end = next + std::min(batch, remaining);
+                    if (sorted_end != end) {
+                        std::nth_element(next, sorted_end, end);
+                    }
+                    std::sort(next, sorted_end);
+                    batch *= 2;
+                }
+                const auto corner = (next++)->corner;
+                const auto first = topology.f_halfedge(FaceId{corner / 3});
+                if (!first.valid()) {
                     continue;
                 }
-                std::size_t removed = twin[h] == nil ? 1 : 2;
-                if (removed > live - target) {
+                // Collapsing a neighbor may replace a physical halfedge.
+                // Resolve its stable face-corner slot against the live face.
+                const auto c = corner % 3;
+                const auto h = c == 0   ? first
+                               : c == 1 ? topology.he_next(first)
+                                        : topology.he_prev(first);
+                // A surviving corner can now touch a different endpoint,
+                // but that endpoint is busy if it was just merged.
+                const auto [u, v] = topology.he_vertices(h);
+                if (busy[u.idx] || busy[v.idx]) {
+                    continue;
+                }
+                std::size_t removed = face_twin(h).valid() ? 2 : 1;
+                if (removed > topology.n_faces() - target) {
                     continue;
                 }
                 if (try_collapse(h)) {
-                    if (++accepted >= quota || live == target) {
+                    if (++accepted >= quota || topology.n_faces() == target) {
                         break;
                     }
                 }
@@ -612,47 +618,45 @@ class Engine {
     }
     void compact(std::vector<FeatureEdge>* output_features,
                  std::vector<Index>* survivors) {
+        std::vector<Index> remap(topology.n_vertices_capacity());
         Index n = 0;
         if (survivors) {
             survivors->clear();
+            survivors->reserve(topology.n_vertices());
         }
-        for (Index v = 0; v < pos.size(); ++v) {
-            if (head[v] != nil) {
-                if (survivors) {
-                    survivors->push_back(v);
-                }
-                mesh.vertices[n] = mesh.vertices[v];
-                head[v] = n++;
+        for (const auto vertex : topology.vertices()) {
+            const auto v = vertex.id.idx;
+            if (survivors) {
+                survivors->push_back(static_cast<Index>(v));
             }
+            mesh.vertices[n] = mesh.vertices[v];
+            remap[v] = n++;
         }
         mesh.vertices.resize(n);
         if (output_features) {
             output_features->clear();
-            for (Index f = 0; f < mesh.faces.size(); ++f) {
-                if (mesh.faces[f][0] != nil) {
-                    for (Index h = 3 * f; h < 3 * f + 3; ++h) {
-                        if (label[h] && h < twin[h]) {
-                            const Feature& edge = features[label[h]];
-                            output_features->push_back(
-                                {head[from(h)], head[to(h)], edge.boundary,
-                                 edge.bound});
-                        }
-                    }
+            for_each_edge_corner([&](HalfedgeId h, Index) {
+                if (const auto id = topology.edge_prop(topology.he_edge(h));
+                    id) {
+                    const auto [a, b] = topology.he_vertices(h);
+                    const auto& edge = features[id];
+                    output_features->push_back({remap[a.idx], remap[b.idx],
+                                                edge.boundary, edge.bound});
                 }
-            }
+            });
         }
         std::size_t m = 0;
-        for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
-            const auto t = mesh.faces[f];
-            if (t[0] != nil) {
-                if (!mesh.face_paint.empty()) {
-                    mesh.face_paint[m] = mesh.face_paint[f];
-                }
-                if (!mesh.face_sources.empty()) {
-                    mesh.face_sources[m] = mesh.face_sources[f];
-                }
-                mesh.faces[m++] = {head[t[0]], head[t[1]], head[t[2]]};
+        for (const auto face : topology.faces()) {
+            const auto h = topology.f_halfedge(face.id);
+            const auto [a, b] = topology.he_vertices(h);
+            const auto c = topology.he_to(topology.he_next(h));
+            if (!mesh.face_paint.empty()) {
+                mesh.face_paint[m] = mesh.face_paint[face.id.idx];
             }
+            if (!mesh.face_sources.empty()) {
+                mesh.face_sources[m] = mesh.face_sources[face.id.idx];
+            }
+            mesh.faces[m++] = {remap[a.idx], remap[b.idx], remap[c.idx]};
         }
         mesh.faces.resize(m);
         if (!mesh.face_paint.empty()) {
@@ -664,21 +668,28 @@ class Engine {
     }
 
 public:
-    Engine(Mesh& m, const Options& o) : mesh(m), opt(o), live(m.faces.size()) {}
+    Engine(Mesh& m, const Options& o) : mesh(m), opt(o) {}
     Stats run(std::size_t target, std::vector<FeatureEdge>* output_features,
               std::vector<Index>* survivors = nullptr) {
         check_options();
-        stats.input_faces = live;
+        stats.input_faces = mesh.faces.size();
         normal_cos = cos_deg(opt.max_normal_change_deg);
-        index_faces();
-        build_edges();
+        normalize_input();
+        for (const auto& [a, b] : opt.crease_edges) {
+            if (a >= pos.size() || b >= pos.size() || a == b) {
+                invalid("invalid user crease indices");
+            }
+        }
+        build_topology();
+        build_quadrics();
+        classify_edges();
         classify_vertices();
-        if (live > target) {
+        if (topology.n_faces() > target) {
             decimate(target);
         }
         compact(output_features, survivors);
-        stats.output_faces = live;
-        stats.target_reached = live <= target;
+        stats.output_faces = topology.n_faces();
+        stats.target_reached = stats.output_faces <= target;
         return stats;
     }
 };

@@ -229,6 +229,10 @@ void subdivide(Mesh& m, bool sphere) {
     }
     m.faces.swap(fs);
 }
+Mesh tetrahedron() {
+    return {{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
+            {{0, 2, 1}, {0, 1, 3}, {1, 2, 3}, {2, 0, 3}}};
+}
 void solid_cases() {
     auto m = cube();
     auto s = simplify(m, 6);
@@ -267,13 +271,34 @@ void solid_cases() {
         check(std::abs(std::sqrt(dot(p, p)) - 1) < .1,
               "excessive sphere drift");
     }
-    Mesh tet = {{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
-                {{0, 2, 1}, {0, 1, 3}, {1, 2, 3}, {2, 0, 3}}};
+    auto tet = tetrahedron();
     Options o;
     o.sharp_angle_deg = 180;
     s = simplify(tet, 0, o);
     check(!s.target_reached && s.locked_vertices == 0 && tet.faces.size() == 4,
           "tetrahedron link edge not protected");
+}
+void rejected_cheapest_batch() {
+    // The tiny tetrahedron offers six cheap but topologically forbidden
+    // edges, filling the initial batch. The sheet must still simplify.
+    auto m = grid(2, false), tet = tetrahedron();
+    const auto offset = static_cast<Index>(m.vertices.size());
+    for (auto& p : tet.vertices) {
+        p = {2 + .001 * p.x, .001 * p.y, .001 * p.z};
+        m.vertices.push_back(p);
+    }
+    for (const auto& [a, b, c] : tet.faces) {
+        m.faces.push_back({a + offset, b + offset, c + offset});
+    }
+    Options o;
+    o.sharp_angle_deg = 180;
+    const auto s = simplify(m, 10, o);
+    check(s.target_reached && s.output_faces == 10,
+          "candidate search stopped after rejected cheap edges");
+    for (auto p : tet.vertices) {
+        check(contains(m, p), "tiny tetrahedron was modified");
+    }
+    audit(m, 3, 2, 1);
 }
 Mesh annulus(Index n) {
     Mesh m;
@@ -304,21 +329,35 @@ void curved_boundary() {
           "zero budget changed curved rims");
     m = src;
     o.feature_tolerance = .025;
-    s = simplify(m, 0, o);
+    std::vector<FeatureEdge> retained;
+    s = simplify(m, 0, o, &retained);
     auto edges = audit(m, 0, 1, 2);
     check(m.faces.size() < src.faces.size() / 2 && !s.target_reached,
           "curved rims not simplified or hole lost");
+    std::set<Pair> labeled;
+    for (const auto& e : retained) {
+        Pair key = std::minmax(e.a, e.b);
+        check(labeled.insert(key).second && e.is_boundary &&
+                  edges.count(key) == 1 && edges.at(key).faces.size() == 1 &&
+                  e.deviation_bound <= o.feature_tolerance,
+              "bad migrated boundary label");
+    }
+    for (const auto& [e, incidences] : edges) {
+        check(incidences.faces.size() != 1 || labeled.count(e) == 1,
+              "lost boundary label after contraction");
+    }
     double worst = 0;
     for (auto p : src.vertices) {
-        double d = 1e9;
-        for (const auto& [e, v] : edges) {
-            if (v.faces.size() == 1) {
-                auto a = m.vertices[e.first], b = m.vertices[e.second];
-                if ((dot(a, a) > .6) == (dot(p, p) > .6)) {
-                    d = std::min(d, segment_dist(p, a, b));
-                }
+        double d = 1e9, uncovered = 1e9;
+        for (const auto& e : retained) {
+            auto a = m.vertices[e.a], b = m.vertices[e.b];
+            if ((dot(a, a) > .6) == (dot(p, p) > .6)) {
+                const double dist = segment_dist(p, a, b);
+                d = std::min(d, dist);
+                uncovered = std::min(uncovered, dist - 2 * e.deviation_bound);
             }
         }
+        check(uncovered <= 1e-12, "bound did not follow its boundary edge");
         worst = std::max(worst, d);
     }
     check(worst > 0 && worst <= 2 * s.max_feature_bound + 1e-12 &&
@@ -412,6 +451,12 @@ void invalid_inputs() {
     o.max_normal_change_deg = 91;
     bad(m, o);
     m.vertices.push_back({1e15, 1e15, 0});
+    o = {};
+    o.crease_edges = {{4, 0}};
+    bad(m, o); // in-range vertex ID, but not present in the topology
+    o = {};
+    o.pinned_vertices = {4};
+    bad(m, o);
     auto s = simplify(m, 100);
     audit(m, 1, 1, 1);
     check(s.target_reached && m.vertices.size() == 4 && s.passes == 0,
@@ -444,6 +489,7 @@ int main() {
     try {
         folded_sheet();
         solid_cases();
+        rejected_cheapest_batch();
         curved_boundary();
         user_features();
         invalid_inputs();
