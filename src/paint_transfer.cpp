@@ -2,8 +2,10 @@
 #include "geometry.hpp"
 #include "mesh_edges.hpp"
 #include "strict_internal.hpp"
+#include <limits>
 #include <numeric>
 #include <optional>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace fm {
@@ -165,7 +167,8 @@ struct Surface {
         return patch;
     }
     void piece(Partition& out, const std::array<UV, 3>& p, Triangle t,
-               const std::array<Weights, 3>& w, std::uint8_t label) const {
+               const std::array<Weights, 3>& w, std::size_t parent,
+               std::size_t subtriangle, std::uint8_t label) const {
         Polygon poly;
         for (int i = 0; i < 3; ++i) {
             const auto &u = w[i], &v = w[(i + 1) % 3];
@@ -202,34 +205,36 @@ struct Surface {
                 }
             }
         }
-        out.add(clip(std::move(poly)), label);
+        out.add(std::move(poly), parent, subtriangle, label);
     }
     void overlay(Partition& out, const Basis& dst, std::size_t f) const {
         const auto t = src.mesh.faces[f];
         std::array<UV, 3> p;
+        std::array<double, 3> heights;
         for (int i = 0; i < 3; ++i) {
-            p[i] = dst.project(src.mesh.vertices[t[i]]);
+            const auto v = src.mesh.vertices[t[i]];
+            p[i] = dst.project(v);
+            heights[i] = dot(v - dst.p[0], dst.normal);
         }
-        if (!(orient(p[0], p[1], p[2]) > 0)) {
-            return;
-        }
-        auto parent = clip({p[0], p[1], p[2]});
-        if (parent.size() < 3) {
+        auto parent = out.add_parent(f, p, heights);
+        if (!parent) {
             return;
         }
         std::size_t id = src.mesh.face_paint[f];
         if (id < palette_size) {
             if (knots.empty()) {
-                out.add(parent, static_cast<std::uint8_t>(id));
+                out.add({p[0], p[1], p[2]}, *parent, 0,
+                        static_cast<std::uint8_t>(id));
             } else {
-                piece(out, p, t, corners, static_cast<std::uint8_t>(id));
+                piece(out, p, t, corners, *parent, 0,
+                      static_cast<std::uint8_t>(id));
             }
         } else {
             const auto& s = src.details[id - palette_size];
             for (std::size_t i = 0; i < s.triangles.size(); ++i) {
                 auto v = s.triangles[i];
                 piece(out, p, t, {s.uvs[v[0]], s.uvs[v[1]], s.uvs[v[2]]},
-                      s.labels[i]);
+                      *parent, i, s.labels[i]);
             }
         }
     }
@@ -259,9 +264,8 @@ struct Surface {
         }
         return label;
     }
-    // Only used if the projected pieces do not tile the destination (folds,
-    // gaps, or numerical ambiguity). A shared lattice always gives painter a
-    // valid partition, unlike independent recursively sampled triangles.
+    // Only used if the overlay has gaps or cannot make a valid subdivision.
+    // A shared lattice gives painter a valid partition for the whole parent.
     Subdivision sample(const Basis& dst,
                        const std::vector<std::size_t>& patch) const {
         std::vector<Basis> bases;
@@ -445,8 +449,8 @@ FacetProject reproject_paint(const FacetProject& source, Mesh lod,
         for (auto k : patch) {
             surface->overlay(out, dst, k);
         }
-        if (!paint::subdivision_error(out.s)) {
-            m.face_paint[f] = store(result, std::move(out.s));
+        if (auto cut = std::move(out).triangulate()) {
+            m.face_paint[f] = store(result, std::move(*cut));
             ++r.projected_faces;
         } else {
             m.face_paint[f] = store(result, surface->sample(dst, patch));
